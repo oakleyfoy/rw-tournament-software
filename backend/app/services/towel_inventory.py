@@ -30,6 +30,7 @@ from app.services.towel_roster import (
     names_are_exact_person_match,
     real_rw_id,
     eligible_players,
+    lookup_recency,
     towel_color_assigned,
 )
 from app.services.rw_os_import import get_latest_import_for_tournament, import_snapshot_teams, parse_teams
@@ -188,7 +189,7 @@ def _stored_lookup_row(
     ]
     if not named:
         return None
-    return max(named, key=lambda candidate: ((candidate.updated_at or candidate.created_at), candidate.id or 0))
+    return max(named, key=lookup_recency)
 
 
 def _team_context(session: Session, tournament_id: int) -> dict[int, dict[str, object]]:

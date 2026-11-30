@@ -257,6 +257,20 @@ def color_hints_from_snapshot(teams: list[SnapshotTeam]) -> dict[str, str]:
     return hints
 
 
+def _utc(value: Optional[datetime]) -> Optional[datetime]:
+    """Make stored timestamps comparable. SQLite returns naive values; new edits are UTC-aware."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def lookup_recency(row: TemporaryPlayerLookup) -> tuple[bool, datetime, int]:
+    stamp = _utc(row.updated_at or row.created_at)
+    return (stamp is not None, stamp or datetime.min.replace(tzinfo=timezone.utc), row.id or 0)
+
+
 def _prefer_existing(candidate: TemporaryPlayerLookup, current: Optional[TemporaryPlayerLookup]) -> TemporaryPlayerLookup:
     if current is None:
         return candidate
@@ -264,8 +278,8 @@ def _prefer_existing(candidate: TemporaryPlayerLookup, current: Optional[Tempora
         return candidate
     if towel_color_assigned(current.towel_color) and not towel_color_assigned(candidate.towel_color):
         return current
-    candidate_stamp = candidate.updated_at or candidate.created_at
-    current_stamp = current.updated_at or current.created_at
+    candidate_stamp = _utc(candidate.updated_at or candidate.created_at)
+    current_stamp = _utc(current.updated_at or current.created_at)
     if candidate_stamp and current_stamp and candidate_stamp > current_stamp:
         return candidate
     return current

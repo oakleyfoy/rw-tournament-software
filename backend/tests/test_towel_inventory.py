@@ -1,4 +1,4 @@
-from datetime import date, time
+from datetime import date, datetime, time, timezone
 
 from sqlmodel import Session
 
@@ -13,6 +13,7 @@ from app.models.tournament import Tournament
 from app.models.tournament_import import TournamentImport
 from app.services.canonical_teams import SnapshotPlayer, SnapshotTeam
 from app.services.towel_inventory import load_towel_inventory
+from app.services.towel_roster import _prefer_existing, reconcile_towel_roster
 
 
 def _player(rw_id: str, name: str, color: str | None) -> SnapshotPlayer:
@@ -325,3 +326,64 @@ def test_manual_color_is_kept_until_verified_rwos_color_supersedes_it(session: S
     assert jill["towelColor"] == "Navy"
     assert jill["colorSource"] == "rwos"
     assert linked["summary"]["uniquePlayers"] == linked["summary"]["assigned"]
+
+
+def test_mixed_timestamp_rows_still_reconcile(session: Session):
+    tournament = Tournament(
+        name="Timestamp mix",
+        location="Test",
+        timezone="America/New_York",
+        start_date=date(2026, 3, 20),
+        end_date=date(2026, 3, 22),
+    )
+    session.add(tournament)
+    session.commit()
+    session.refresh(tournament)
+    event = Event(tournament_id=tournament.id, category="womens", name="Women's A", team_count=1, draw_status="final")
+    session.add(event)
+    session.commit()
+    session.refresh(event)
+    session.add(
+        Team(
+            event_id=event.id,
+            name="Heather Borreca / Jill Kuzia",
+            display_name="Heather / Jill",
+            source_team_key="10623/10624",
+            player1_cellphone="5551112222",
+        )
+    )
+    naive = TemporaryPlayerLookup(
+        tournament_id=tournament.id,
+        source_name="Heather Borreca",
+        normalized_name="heather borreca",
+        towel_color="Blue",
+        source="rwos-import",
+        updated_at=datetime(2026, 1, 1, 12, 0, 0),
+        created_at=datetime(2026, 1, 1, 12, 0, 0),
+    )
+    aware = TemporaryPlayerLookup(
+        tournament_id=tournament.id,
+        source_name="Heather Borreca",
+        normalized_name="heather borreca",
+        towel_color="",
+        source="roster",
+        updated_at=datetime(2026, 2, 1, 12, 0, 0, tzinfo=timezone.utc),
+        created_at=datetime(2026, 2, 1, 12, 0, 0, tzinfo=timezone.utc),
+    )
+    session.add(naive)
+    session.add(aware)
+    session.commit()
+    session.refresh(naive)
+    session.refresh(aware)
+    naive.updated_at = datetime(2026, 1, 1, 12, 0, 0)
+    aware.updated_at = datetime(2026, 2, 1, 12, 0, 0, tzinfo=timezone.utc)
+    naive.towel_color = "Blue"
+    aware.towel_color = "Blue"
+
+    assert _prefer_existing(aware, naive) is aware
+    assert _prefer_existing(naive, aware) is aware
+    reconcile_towel_roster(session, tournament.id)
+    inventory = load_towel_inventory(session, tournament.id)
+    heather = next(row for row in inventory["players"] if row["name"] == "Heather Borreca")
+    assert heather["towelColor"] == "Blue"
+    assert inventory["summary"]["uniquePlayers"] == 2
