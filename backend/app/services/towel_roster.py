@@ -311,8 +311,15 @@ def _claim_row(
             continue
         if _names_compatible(player.name, row.source_name or ""):
             by_name.append(row)
-    chosen: Optional[TemporaryPlayerLookup] = None
-    for bucket in (by_rw, by_slot, by_name):
+    # A row that already has this RW id owns the player. Copying the id onto a
+    # second row violates the unique towel index and crashes the Towels page.
+    if by_rw:
+        chosen = None
+        for row in by_rw:
+            chosen = _prefer_existing(row, chosen)
+        return chosen
+    chosen = None
+    for bucket in (by_slot, by_name):
         for row in bucket:
             chosen = _prefer_existing(row, chosen)
     return chosen
@@ -345,14 +352,54 @@ def _preferred_name(current: str, incoming: str) -> str:
     return incoming or current
 
 
-def _apply_identity(row: TemporaryPlayerLookup, player: EligiblePlayer) -> bool:
+def _rw_id_taken(row: TemporaryPlayerLookup, player: EligiblePlayer, rows: list[TemporaryPlayerLookup]) -> bool:
+    if not player.rw_id:
+        return False
+    return any(other.id != row.id and real_rw_id(other.source_rw_id) == player.rw_id for other in rows)
+
+
+def _adopt_saved_color(
+    chosen: TemporaryPlayerLookup,
+    player: EligiblePlayer,
+    rows: list[TemporaryPlayerLookup],
+) -> bool:
+    """Keep a saved color when the RW-id row itself has none."""
+    if towel_color_assigned(chosen.towel_color):
+        return False
+    donor: Optional[TemporaryPlayerLookup] = None
+    for row in rows:
+        if row.id == chosen.id:
+            continue
+        if player.rw_id and real_rw_id(row.source_rw_id) == player.rw_id:
+            continue
+        same_slot = (
+            player.team_key
+            and row.source_team_key == player.team_key
+            and row.lineup_slot == player.lineup_slot
+            and _names_compatible(player.name, row.source_name or "")
+        )
+        same_name = not row.source_rw_id and _names_compatible(player.name, row.source_name or "")
+        if not same_slot and not same_name:
+            continue
+        if not towel_color_assigned(row.towel_color):
+            continue
+        donor = _prefer_existing(row, donor)
+    if donor is None:
+        return False
+    chosen.towel_color = donor.towel_color
+    if not (chosen.report_url or "").strip() and (donor.report_url or "").strip():
+        chosen.report_url = donor.report_url
+    return True
+
+
+def _apply_identity(row: TemporaryPlayerLookup, player: EligiblePlayer, rows: list[TemporaryPlayerLookup]) -> bool:
     changed = False
     name = _preferred_name(row.source_name or "", player.name)
     if row.source_name != name:
         row.source_name = name
         row.normalized_name = normalize_person_name(name)
         changed = True
-    if player.rw_id and row.source_rw_id != player.rw_id:
+    if player.rw_id and row.source_rw_id != player.rw_id and not _rw_id_taken(row, player, rows):
         row.source_rw_id = player.rw_id
         changed = True
     if player.phone and row.source_phone != player.phone:
@@ -384,7 +431,11 @@ def reconcile_towel_roster(
     for player in sorted(players, key=lambda item: (item.rw_id is None, item.identity)):
         existing = _claim_row(player, rows, claimed)
         if existing is not None and existing.id is not None:
-            if _retarget_row(existing, player, rows) or _apply_identity(existing, player):
+            changed = _retarget_row(existing, player, rows) or _apply_identity(existing, player, rows)
+            if _adopt_saved_color(existing, player, rows):
+                existing.updated_at = datetime.now(timezone.utc)
+                changed = True
+            if changed:
                 session.add(existing)
                 result.updated += 1
             claimed.add(existing.id)
@@ -418,7 +469,12 @@ def reconcile_towel_roster(
                     )
                 ).first()
             if existing_rw is not None and existing_rw.id is not None:
-                if _retarget_row(existing_rw, player, rows) or _apply_identity(existing_rw, player):
+                session.expunge(created)
+                changed = _retarget_row(existing_rw, player, rows) or _apply_identity(existing_rw, player, rows)
+                if _adopt_saved_color(existing_rw, player, rows):
+                    existing_rw.updated_at = datetime.now(timezone.utc)
+                    changed = True
+                if changed:
                     session.add(existing_rw)
                     result.updated += 1
                 claimed.add(existing_rw.id)

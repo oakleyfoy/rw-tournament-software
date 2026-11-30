@@ -3682,9 +3682,15 @@ def get_towel_inventory(
     from app.services.towel_inventory import load_towel_inventory
     from app.services.towel_roster import reconcile_towel_roster
 
-    reconcile_towel_roster(session, tournament_id)
+    try:
+        reconcile_towel_roster(session, tournament_id)
+        session.commit()
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).exception("Towel reconcile failed for tournament %s", tournament_id)
+        session.rollback()
     inventory = load_towel_inventory(session, tournament_id, version_id=version_id)
-    session.commit()
     return {"tournament_id": tournament_id, **inventory}
 
 

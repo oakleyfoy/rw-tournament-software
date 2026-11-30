@@ -1,5 +1,6 @@
 from datetime import date, datetime, time, timezone
 
+from sqlalchemy import text
 from sqlmodel import Session
 
 from app.models.event import Event
@@ -387,3 +388,66 @@ def test_mixed_timestamp_rows_still_reconcile(session: Session):
     heather = next(row for row in inventory["players"] if row["name"] == "Heather Borreca")
     assert heather["towelColor"] == "Blue"
     assert inventory["summary"]["uniquePlayers"] == 2
+
+
+def test_reconcile_does_not_copy_rw_id_onto_a_second_row(session: Session):
+    tournament = Tournament(
+        name="Duplicate towel rows",
+        location="Test",
+        timezone="America/New_York",
+        start_date=date(2026, 3, 20),
+        end_date=date(2026, 3, 22),
+    )
+    session.add(tournament)
+    session.commit()
+    session.refresh(tournament)
+    event = Event(tournament_id=tournament.id, category="womens", name="Women's A", team_count=1, draw_status="final")
+    session.add(event)
+    session.commit()
+    session.refresh(event)
+    session.add(
+        Team(
+            event_id=event.id,
+            name="Heather Borreca / Jill Kuzia",
+            display_name="Heather / Jill",
+            source_team_key="10623/10624",
+        )
+    )
+    session.add(
+        TemporaryPlayerLookup(
+            tournament_id=tournament.id,
+            source_name="Heather Borreca",
+            normalized_name="heather borreca",
+            towel_color="",
+            source="rwos-import",
+            source_team_key="old/key",
+            lineup_slot=1,
+            source_rw_id="10623",
+        )
+    )
+    session.add(
+        TemporaryPlayerLookup(
+            tournament_id=tournament.id,
+            source_name="Heather Borreca",
+            normalized_name="heather borreca",
+            towel_color="Blue",
+            source="roster",
+            source_team_key="10623/10624",
+            lineup_slot=1,
+        )
+    )
+    session.commit()
+    session.connection().execute(
+        text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_towel_source_rw_id "
+            "ON temporary_player_lookup (tournament_id, source_rw_id) "
+            "WHERE source_rw_id IS NOT NULL"
+        )
+    )
+    session.commit()
+
+    reconcile_towel_roster(session, tournament.id)
+    session.commit()
+    inventory = load_towel_inventory(session, tournament.id)
+    heather = next(row for row in inventory["players"] if row["name"] == "Heather Borreca")
+    assert heather["towelColor"] == "Blue"
