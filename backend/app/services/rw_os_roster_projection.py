@@ -341,8 +341,7 @@ def _rebind_partner_replacements(
         if snapshot_claims.get(snapshot.team_key) != 1 or team.id is None or live_claims.get(team.id) != 1:
             continue
         before = team.source_team_key
-        team.source_team_key = snapshot.team_key
-        _assign_player_rw_ids(team, snapshot)
+        _apply_placeholder_partner(session, team, snapshot)
         session.add(team)
         _record_field_change(
             result,
@@ -873,6 +872,128 @@ def _open_capacity_entry_slots(session: Session, event_id: int) -> list[_Vacated
             )
     slots.sort(key=lambda slot: slot.sort_key)
     return slots
+
+
+def _apply_placeholder_partner(session: Session, team: Team, snapshot: SnapshotTeam) -> None:
+    """Point an existing TBD or one-player team at the snapshot partner and rename it in place."""
+    team.source_team_key = snapshot.team_key
+    _assign_player_rw_ids(team, snapshot)
+    full_name = _team_full_name(snapshot)
+    team.display_name = _team_display_name(snapshot, full_name)
+    team.name = _unique_team_name(session, team.event_id, full_name, snapshot.team_key, team.id)
+    apply_team_contact_fields(
+        team,
+        player1_cellphone=snapshot.player1.cellphone,
+        player1_email=snapshot.player1.email,
+        player2_cellphone=snapshot.player2.cellphone,
+        player2_email=snapshot.player2.email,
+    )
+
+
+def _team_still_needs_partner(team: Team, incoming: set[str]) -> bool:
+    live_ids = _live_player_rw_ids(team)
+    if len(live_ids & incoming) != 1:
+        return False
+    if incoming <= live_ids:
+        return False
+    return _key_has_placeholder(team.source_team_key) or bool(live_ids - incoming) or not live_ids
+
+
+def _normalized_name_parts(team: Team) -> list[str]:
+    parts: list[str] = []
+    for raw in (team.name, team.display_name):
+        for piece in re.split(r"\s*/\s*|\s+&\s+", raw or ""):
+            piece = " ".join(piece.split()).casefold()
+            if piece and not _name_has_placeholder(piece):
+                parts.append(piece)
+    return parts
+
+
+def _snapshot_name_match(team: Team, snapshot_teams: list[SnapshotTeam]) -> Optional[SnapshotTeam]:
+    """Match a team that has no RW ids when one remaining name uniquely identifies the snapshot team."""
+    if _live_player_rw_ids(team):
+        return None
+    label = f"{team.name or ''} {team.display_name or ''}"
+    if not _name_has_placeholder(label):
+        return None
+    parts = _normalized_name_parts(team)
+    if not parts:
+        return None
+    matches: list[SnapshotTeam] = []
+    for snapshot in snapshot_teams:
+        if len(_snapshot_player_rw_ids(snapshot)) < 2:
+            continue
+        player_names = []
+        for player in (snapshot.player1, snapshot.player2):
+            name = " ".join((player.name or "").split()).casefold()
+            if name and not _name_has_placeholder(name):
+                player_names.append(name)
+        if any(part == player or player.startswith(f"{part} ") for part in parts for player in player_names):
+            matches.append(snapshot)
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def repair_placeholder_partner_teams(
+    session: Session,
+    tournament_id: int,
+    snapshot_teams: list[SnapshotTeam],
+) -> int:
+    """Replace a live TBD partner when the RW-OS snapshot already has the real player.
+
+    This runs even when the download itself did not change. The existing team row,
+    its draw slot, and the remaining player's towel stay in place.
+    """
+    if not snapshot_teams:
+        return 0
+    live_teams = [
+        team
+        for team in session.exec(select(Team).join(Event).where(Event.tournament_id == tournament_id)).all()
+        if team_is_active(team)
+    ]
+    if not live_teams:
+        return 0
+    claims: dict[int, SnapshotTeam] = {}
+    for snapshot in snapshot_teams:
+        incoming = _snapshot_player_rw_ids(snapshot)
+        if len(incoming) < 2 or _find_projected_team(session, tournament_id, snapshot.team_key) is not None:
+            continue
+        matches = [team for team in live_teams if _team_still_needs_partner(team, incoming)]
+        if len(matches) != 1 or matches[0].id is None or matches[0].id in claims:
+            continue
+        claims[matches[0].id] = snapshot
+    claimed_team_ids = set(claims)
+    claimed_snapshot_keys = {snapshot.team_key for snapshot in claims.values()}
+    for team in live_teams:
+        if team.id is None or team.id in claimed_team_ids:
+            continue
+        snapshot = _snapshot_name_match(team, snapshot_teams)
+        if snapshot is None or snapshot.team_key in claimed_snapshot_keys:
+            continue
+        if _find_projected_team(session, tournament_id, snapshot.team_key) is not None:
+            continue
+        claims[team.id] = snapshot
+        claimed_snapshot_keys.add(snapshot.team_key)
+    used_by: dict[str, list[int]] = {}
+    for team_id, snapshot in claims.items():
+        used_by.setdefault(snapshot.team_key, []).append(team_id)
+    repaired: list[Team] = []
+    for team_id, snapshot in claims.items():
+        if len(used_by[snapshot.team_key]) != 1:
+            continue
+        team = session.get(Team, team_id)
+        if team is None:
+            continue
+        _apply_placeholder_partner(session, team, snapshot)
+        session.add(team)
+        repaired.append(team)
+    if not repaired:
+        return 0
+    session.flush()
+    sync_players_from_team_slots_if_enabled(session, tournament_id, repaired)
+    session.info["placeholder_partner_repairs"] = len(repaired)
+    return len(repaired)
 
 
 def _withdraw_absent_source_teams(

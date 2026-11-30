@@ -2194,11 +2194,104 @@ def test_same_first_name_stays_two_players_when_the_team_key_has_both_ids(sessio
     session.add(imported)
     session.commit()
     summary = roster_verification_summary(session, tournament.id)
-    assert summary["actualTournamentPlayers"] == 5
-    assert "Heather Borreca" not in summary["missingPlayers"]
-    assert "Heather Evetts" not in summary["missingPlayers"]
-    assert "Annie Schwartz" in summary["missingPlayers"]
-    assert "Sanjay / TBD" in summary["missingPlayers"]
+    session.refresh(heather_tbd)
+    assert heather_tbd.source_team_key == "9520/10963"
+    assert heather_tbd.display_name == "Sanjay / Annie"
+    assert heather_tbd.player1_rw_id == "9520"
+    assert heather_tbd.player2_rw_id == "10963"
+    assert summary["actualTournamentPlayers"] == 6
+    assert summary["missingPlayers"] == []
+    assert summary["synchronized"] is True
+    again = roster_verification_summary(session, tournament.id)
+    assert again["actualTournamentPlayers"] == 6
+    assert again["missingPlayers"] == []
+
+
+def test_unchanged_download_still_replaces_tbd_partner(session: Session):
+    from app.services.rw_os_import import refresh_import
+    from app.services.towel_roster import displayed_towel_color
+
+    sanjay = _player("9520", "Sanjay Mansukhani", 4.5, towel="Blue")
+    annie = _player("10963", "Annie Schwartz", 4.5, towel=None)
+    teams = [
+        _snapshot_team(
+            "9520/10963",
+            sanjay,
+            annie,
+            display="Sanjay / Annie",
+            full="Sanjay Mansukhani / Annie Schwartz",
+        )
+    ]
+    imported = _import_payload(session, 3599, teams)
+    assert imported.plan_status == "imported"
+    event = Event(
+        tournament_id=imported.tournament_id,
+        category="womens",
+        name="Women's A",
+        team_count=1,
+        draw_status="final",
+    )
+    session.add(event)
+    session.commit()
+    session.refresh(event)
+    live = Team(
+        event_id=event.id,
+        name="Sanjay Mansukhani / TBD Partner",
+        display_name="Sanjay / TBD",
+        source_team_key="9520/TBD",
+    )
+    session.add(live)
+    session.commit()
+    session.refresh(live)
+    towel = TemporaryPlayerLookup(
+        tournament_id=imported.tournament_id,
+        source_name="Sanjay Mansukhani",
+        normalized_name="sanjay mansukhani",
+        towel_color="Blue",
+        report_url="https://towels.example/sanjay.png",
+        source="rwos-import",
+        source_team_key="9520/TBD",
+        lineup_slot=1,
+        source_rw_id="9520",
+    )
+    session.add(towel)
+    session.commit()
+    live_id = live.id
+    towel_id = towel.id
+
+    class _SameDownload:
+        def refresh_event(self, tournament_id, previous=None):
+            return previous
+
+    result = refresh_import(session, imported, client=_SameDownload(), apply=False)
+    assert result["applied"] is True
+    assert result["diff"]["changed"] is False
+    assert result["rosterSummary"]["synchronized"] is True
+    assert result["rosterSummary"]["missingPlayers"] == []
+    assert result["rosterSummary"]["actualTournamentPlayers"] == 2
+
+    session.expire_all()
+    repaired = session.get(Team, live_id)
+    assert repaired.source_team_key == "9520/10963"
+    assert repaired.display_name == "Sanjay / Annie"
+    assert repaired.player2_rw_id == "10963"
+    kept = session.get(TemporaryPlayerLookup, towel_id)
+    assert kept.towel_color == "Blue"
+    assert kept.report_url == "https://towels.example/sanjay.png"
+    annie_row = session.exec(
+        select(TemporaryPlayerLookup).where(
+            TemporaryPlayerLookup.tournament_id == imported.tournament_id,
+            TemporaryPlayerLookup.source_rw_id == "10963",
+        )
+    ).first()
+    assert annie_row is not None
+    assert annie_row.id != towel_id
+    assert displayed_towel_color(annie_row.towel_color) == "Unassigned"
+
+    again = refresh_import(session, session.get(TournamentImport, imported.id), client=_SameDownload(), apply=False)
+    assert again["applied"] is False
+    assert again["rosterSummary"]["synchronized"] is True
+    assert again["rosterSummary"]["actualTournamentPlayers"] == 2
 
 
 def test_stale_tbd_display_is_replaced_by_the_real_partner_names():

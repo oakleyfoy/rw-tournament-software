@@ -674,7 +674,10 @@ def refresh_import(
         session.refresh(import_row)
     from app.services.towel_roster import roster_verification_summary
 
+    session.info["placeholder_partner_repairs"] = 0
     roster_summary = roster_verification_summary(session, import_row.tournament_id)
+    if int(session.info.get("placeholder_partner_repairs") or 0):
+        reconcile = True
     session.commit()
     return {
         "diff": diff,

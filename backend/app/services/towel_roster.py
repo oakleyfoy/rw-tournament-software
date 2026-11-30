@@ -419,6 +419,9 @@ def roster_verification_summary(session: Session, tournament_id: int) -> dict[st
     import_row = get_latest_import_for_tournament(session, tournament_id)
     snapshot_players = _snapshot_players(import_row)
     snapshot_teams = parse_teams(import_snapshot_teams(import_row)) if import_row is not None else []
+    from app.services.rw_os_roster_projection import repair_placeholder_partner_teams
+
+    repair_placeholder_partner_teams(session, tournament_id, snapshot_teams)
     teams = session.exec(
         select(Team).join(Event, Event.id == Team.event_id).where(Event.tournament_id == tournament_id)
     ).all()
