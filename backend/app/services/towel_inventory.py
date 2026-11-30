@@ -415,13 +415,15 @@ def load_towel_inventory(
         for name, count in sorted(color_counts.items(), key=lambda item: (-item[1], item[0].casefold()))
     ]
     slot_order: dict[str, tuple[str, str]] = {}
-    slot_labels = {"unscheduled": "Unscheduled"}
+    slot_labels: dict[str, str] = {}
     slot_totals: dict[str, int] = defaultdict(int)
     matrix_counts: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
-    for row in assigned_rows:
+    for row in records:
         key = str(row["firstMatchKey"])
         slot_labels[key] = str(row["firstMatchLabel"])
         slot_order[key] = ("9999-99-99", "99:99") if key == "unscheduled" else tuple(key.split("|", 1))  # type: ignore[assignment]
+    for row in assigned_rows:
+        key = str(row["firstMatchKey"])
         slot_totals[key] += 1
         matrix_counts[str(row["towelColor"])][key] += 1
     slot_keys = sorted(slot_order, key=lambda key: slot_order[key])
