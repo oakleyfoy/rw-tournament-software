@@ -112,6 +112,8 @@ REQUIRED_TEMPORARY_PLAYER_LOOKUP_COLUMNS: List[Tuple[str, str, str]] = [
     ("source_team_key", "TEXT", "TEXT"),
     ("lineup_slot", "INTEGER", "INTEGER"),
     ("source_rw_id", "TEXT", "TEXT"),
+    ("manual_towel_color", "TEXT", "TEXT"),
+    ("manual_match_rw_id", "TEXT", "TEXT"),
     ("created_at", "TIMESTAMP", "TIMESTAMP"),
     ("updated_at", "TIMESTAMP", "TIMESTAMP"),
 ]

@@ -4109,15 +4109,13 @@ def test_temporary_player_lookup_matches_unique_short_name_updates_checkin_snaps
             "report_url": "",
         },
     )
-    assert create_resp.status_code == 200
-    created = create_resp.json()
-    assert created["matched"] is True
+    assert create_resp.status_code == 400
 
     snap = client.get(f"/api/desk/tournaments/{t.id}/snapshot", params={"version_id": v.id})
     assert snap.status_code == 200
     match_state = next(m for m in snap.json()["checkin_matches"] if m["match_id"] == matches[0].id)
     side_a_player = next(p for p in match_state["side_a"]["players"] if p["player_id"] == alpha_p1.id)
-    assert side_a_player["towel_color"] == "Lime"
+    assert side_a_player["towel_color"] is None
 
 
 def test_shared_first_name_does_not_copy_towel_color(client, session):
@@ -4134,6 +4132,12 @@ def test_shared_first_name_does_not_copy_towel_color(client, session):
     )
     session.add_all([lisa_jones, lisa_smith])
     session.flush()
+    teams[0].name = "Lisa Jones, Atlanta, GA / Partner One"
+    teams[0].display_name = "Lisa / Partner"
+    teams[3].name = "Lisa Smith, Miami, FL / Partner Two"
+    teams[3].display_name = "Lisa / Partner"
+    session.add(teams[0])
+    session.add(teams[3])
     session.add_all(
         [
             TeamPlayer(team_id=teams[0].id, player_id=lisa_jones.id, lineup_slot=1),
@@ -4185,7 +4189,7 @@ def test_shared_first_name_does_not_copy_towel_color(client, session):
         f"/api/desk/tournaments/{t.id}/temporary-player-lookups",
         json={"source_name": "Lisa", "towel_color": "Orange", "report_url": ""},
     )
-    assert only_jones.status_code == 200
+    assert only_jones.status_code == 400
     snap = client.get(f"/api/desk/tournaments/{t.id}/snapshot", params={"version_id": v.id})
     match_state = next(m for m in snap.json()["checkin_matches"] if m["match_id"] == matches[0].id)
     jones = next(p for p in match_state["side_a"]["players"] if p["player_id"] == lisa_jones.id)

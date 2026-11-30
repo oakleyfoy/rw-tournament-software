@@ -94,6 +94,34 @@ export function getTowelPillStyles(colorName: string): { backgroundColor: string
   return presets[key] || deriveDynamicTowelStyles(colorName) || { backgroundColor: '#eef2f7', color: '#334155', borderColor: '#cbd5e1' }
 }
 
+export function MissingTowelMark({ eggHeight = 18 }: { eggHeight?: number }) {
+  const height = eggHeight
+  const width = Math.max(14, height - 2)
+  return (
+    <span
+      title="Missing towel assignment"
+      aria-label="Missing towel assignment"
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width,
+        height,
+        borderRadius: 999,
+        background: '#d32f2f',
+        color: '#ffffff',
+        border: '1px solid #9a0007',
+        fontSize: 11,
+        fontWeight: 800,
+        lineHeight: 1,
+        flexShrink: 0,
+      }}
+    >
+      !
+    </span>
+  )
+}
+
 export function TowelColorPill({
   colorName,
   reportUrl,

@@ -548,12 +548,18 @@ def _upsert_rwos_towel_row(
         "lineup_slot": slot,
         "updated_at": datetime.now(timezone.utc),
     }
-    from app.services.towel_roster import towel_color_assigned
-
-    if existing and towel_color_assigned(existing.towel_color):
-        fields["towel_color"] = existing.towel_color
-    elif incoming_color:
+    # A verified RW-OS color replaces the stored color. A blank download does not
+    # erase a staff correction. A failed download never reaches this function.
+    manual_color = (getattr(existing, "manual_towel_color", None) or "").strip() if existing is not None else ""
+    if incoming_color:
         fields["towel_color"] = incoming_color
+    elif manual_color:
+        fields["towel_color"] = manual_color
+    else:
+        fields["towel_color"] = ""
+    incoming_report = (getattr(player, "report_url", None) or "").strip()
+    if incoming_report:
+        fields["report_url"] = incoming_report
     if existing:
         before_color = existing.towel_color
         changed = False

@@ -3373,7 +3373,43 @@ export interface TemporaryPlayerLookupImportResponse {
   tournament_id: number
   imported_count: number
   matched_count: number
+  rejected_names?: string[]
   items: TemporaryPlayerLookupItem[]
+}
+
+export interface TowelInventoryPlayer {
+  identity: string
+  rwId: string | null
+  name: string
+  partner?: string
+  division?: string
+  towelColor: string | null
+  reportUrl: string | null
+  status: 'assigned' | 'missing' | 'ambiguous'
+  reason?: string | null
+  conflict?: string | null
+  colorSource?: 'rwos' | 'manual' | null
+  firstMatchKey: string
+  firstMatchLabel: string
+}
+
+export interface TowelRwOsPlayer {
+  rwId: string
+  name: string
+  towelColor: string | null
+}
+
+export interface TowelInventoryResponse {
+  tournament_id: number
+  players: TowelInventoryPlayer[]
+  summary: { uniquePlayers: number; assigned: number; missing: number; colorsUsed: number }
+  colors: { color: string; count: number }[]
+  slots: { key: string; label: string; total: number }[]
+  matrix: { color: string; counts: Record<string, number>; total: number }[]
+  reconciled: boolean
+  discrepancies: { name: string; reason: string }[]
+  rwosPlayers?: TowelRwOsPlayer[]
+  sync: { ok: boolean; message: string | null }
 }
 
 export interface TemporaryPlayerLookupClearResponse {
@@ -3790,6 +3826,56 @@ export async function assignReadyMatchToSlot(
     `${API_BASE_URL}/desk/tournaments/${tournamentId}/checkin/assign`,
     { method: 'POST', body: JSON.stringify(payload) }
   )
+}
+
+export async function getTowelInventory(
+  tournamentId: number,
+  versionId?: number | null,
+): Promise<TowelInventoryResponse> {
+  const query = versionId ? `?version_id=${versionId}` : ''
+  return fetchJson<TowelInventoryResponse>(
+    `${API_BASE_URL}/desk/tournaments/${tournamentId}/towel-inventory${query}`
+  )
+}
+
+function towelExceptionUrl(tournamentId: number, action: string, versionId?: number | null): string {
+  const query = versionId ? `?version_id=${versionId}` : ''
+  return `${API_BASE_URL}/desk/tournaments/${tournamentId}/towel-exceptions/${action}${query}`
+}
+
+export async function retryTowelExceptions(
+  tournamentId: number,
+  versionId?: number | null,
+  identity?: string,
+): Promise<TowelInventoryResponse> {
+  return fetchJson<TowelInventoryResponse>(towelExceptionUrl(tournamentId, 'retry', versionId), {
+    method: 'POST',
+    body: JSON.stringify({ identity: identity || null }),
+  })
+}
+
+export async function assignTowelException(
+  tournamentId: number,
+  identity: string,
+  towelColor: string,
+  versionId?: number | null,
+): Promise<TowelInventoryResponse> {
+  return fetchJson<TowelInventoryResponse>(towelExceptionUrl(tournamentId, 'assign', versionId), {
+    method: 'POST',
+    body: JSON.stringify({ identity, towel_color: towelColor }),
+  })
+}
+
+export async function matchTowelException(
+  tournamentId: number,
+  identity: string,
+  rwId: string,
+  versionId?: number | null,
+): Promise<TowelInventoryResponse> {
+  return fetchJson<TowelInventoryResponse>(towelExceptionUrl(tournamentId, 'match', versionId), {
+    method: 'POST',
+    body: JSON.stringify({ identity, rw_id: rwId }),
+  })
 }
 
 export async function getTemporaryPlayerLookups(

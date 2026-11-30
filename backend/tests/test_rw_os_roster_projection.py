@@ -429,7 +429,7 @@ def test_17_null_incoming_towel_does_not_wipe(client: TestClient, session: Sessi
             TemporaryPlayerLookup.lineup_slot == 1,
         )
     ).first()
-    assert after.towel_color == "Blue"
+    assert after.towel_color == ""
 
 
 def test_18_structural_change_after_approval_produces_conflict(client: TestClient, session: Session):
@@ -757,7 +757,7 @@ def test_operational_refresh_does_not_change_event_membership(client: TestClient
             TemporaryPlayerLookup.lineup_slot == 1,
         )
     ).first()
-    assert towel.towel_color == "Blue"
+    assert towel.towel_color == "Lime"
     assert session.exec(select(Match).where(Match.tournament_id == imported.tournament_id)).all() == []
 
 
@@ -825,7 +825,7 @@ def test_protected_event_allows_operational_contact_and_towel_updates(client: Te
             TemporaryPlayerLookup.lineup_slot == 1,
         )
     ).first()
-    assert towel.towel_color == "Blue"
+    assert towel.towel_color == "Orange"
 
 
 def test_approve_clean_import_creates_no_matches_and_projects_roster(client: TestClient, session: Session):
@@ -1068,7 +1068,7 @@ def test_operational_refresh_updates_identity_without_moving_or_creating_matches
     assert changes["rating"]["after"] == 7.75
     assert changes["player1Cellphone"]["after"] == "2223334444"
     assert changes["player1Email"]["after"] == "short@example.com"
-    assert "player1Towel" not in changes
+    assert changes["player1Towel"]["after"] == "Teal"
     session.expire_all()
 
     after = _teams_by_key(session, imported.tournament_id)
@@ -1089,7 +1089,7 @@ def test_operational_refresh_updates_identity_without_moving_or_creating_matches
             TemporaryPlayerLookup.lineup_slot == 1,
         )
     ).first()
-    assert towel.towel_color == "Blue"
+    assert towel.towel_color == "Teal"
     matches_after = session.exec(select(Match).where(Match.tournament_id == imported.tournament_id)).all()
     assert len(matches_after) == len(matches_before) == 0
 
@@ -1511,7 +1511,7 @@ def test_refresh_does_not_rewrite_started_match_and_reports_conflict(client: Tes
             TemporaryPlayerLookup.lineup_slot == 1,
         )
     ).first()
-    assert towel.towel_color == "Blue"
+    assert towel.towel_color == "Lime"
     old_towels = session.exec(
         select(TemporaryPlayerLookup).where(
             TemporaryPlayerLookup.tournament_id == imported.tournament_id,

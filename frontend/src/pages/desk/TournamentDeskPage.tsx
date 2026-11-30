@@ -13,7 +13,8 @@ import SimulateResultsDialog from './SimulateResultsDialog'
 import TrophyDistributionDialog from './TrophyDistributionDialog'
 import PlayerNotesDialog, { type StaffNote } from './PlayerNotesDialog'
 import ArrivalCheckIn from './ArrivalCheckIn'
-import { TowelColorPill, TowelCountBar } from './towelColor'
+import { MissingTowelMark, TowelColorPill } from './towelColor'
+import { TowelsTab } from './TowelsTab'
 import { buildDaySchedule, courtLabelKey, isDesignatedMatch, listScheduleDays, nowMinutesInZone, pickDefaultDay, tournamentToday } from './courtSheet'
 import { TeamPhotoNameRow, TeamPhotoProvider, TeamPhotoThumb, useTeamPhotos } from '../../components/TeamPhotoThumb'
 import { uploadAndSetOfficialTeamPhoto } from '../../api/photography'
@@ -100,12 +101,6 @@ import {
   getSmsPhoneLists,
   syncSmsPlayerContacts,
   wipeSmsPlayers,
-  getTemporaryPlayerLookups,
-  importTemporaryPlayerLookups,
-  createTemporaryPlayerLookup,
-  updateTemporaryPlayerLookup,
-  deleteTemporaryPlayerLookup,
-  clearTemporaryPlayerLookups,
   sendSmsBlast,
   sendSmsEvent,
   sendSmsEventDivision,
@@ -150,7 +145,6 @@ import {
   SmsPlayerLookupItem,
   SmsPlayerWipeResponse,
   SmsPhoneList,
-  TemporaryPlayerLookupItem,
   getPublicRoundRobin,
   RoundRobinResponse,
 } from '../../api/client'
@@ -170,7 +164,6 @@ import {
 } from '@dnd-kit/core'
 import { confirmDialog } from '../../utils/confirm'
 import { getCompactDivisionLabel, getDivisionPhrase } from '../../utils/matchDivisionLabel'
-import { summarizeTowelCountsFromLookup, summarizeTowelCountsFromMatches } from '../../utils/towelCounts'
 import { DeskRwOsRefresh } from './DeskRwOsRefresh'
 import { scheduleGridStatus } from './scheduleGridStatus'
 
@@ -279,13 +272,6 @@ function EventBadge({ name }: { name: string }) {
   const prefix = abbr.replace(/[A-D]$/, '')
   const bg = EVENT_COLORS[prefix] || '#616161'
   return <Badge label={abbr} bg={bg} color="#fff" />
-}
-function toLookupDraft(item?: TemporaryPlayerLookupItem | null): { source_name: string; towel_color: string; report_url: string } {
-  return {
-    source_name: item?.source_name || '',
-    towel_color: item?.towel_color || '',
-    report_url: item?.report_url || '',
-  }
 }
 
 const CONFLICT_ICONS: Record<string, string> = {
@@ -8488,14 +8474,20 @@ function ReadyQueueCheckInSide({
       fontWeight: 700,
       color: '#1a1a1a',
     }}>
-      {slots.map((player, slotIndex) => player?.towel_color ? (
-        <TowelColorPill
-          key={`${side}-towel-${player.player_id || slotIndex}`}
-          colorName={player.towel_color}
-          reportUrl={player.report_url}
-          labelMode="swatch"
-        />
-      ) : null)}
+      {slots.map((player, slotIndex) => {
+        if (!player) return null
+        if (player.towel_color) {
+          return (
+            <TowelColorPill
+              key={`${side}-towel-${player.player_id || slotIndex}`}
+              colorName={player.towel_color}
+              reportUrl={player.report_url}
+              labelMode="swatch"
+            />
+          )
+        }
+        return <MissingTowelMark key={`${side}-missing-${player.player_id || slotIndex}`} eggHeight={compact ? 12 : 14} />
+      })}
       <TeamPhotoNameRow teamId={teamId} name={name} size={compact ? 16 : 18} surface={photoSurface} />
     </div>
   )
@@ -8708,18 +8700,7 @@ export default function TournamentDeskPage() {
   const [rosterReloadKey, setRosterReloadKey] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [lookupItems, setLookupItems] = useState<TemporaryPlayerLookupItem[]>([])
-  const [lookupImportText, setLookupImportText] = useState('')
-  const [lookupImporting, setLookupImporting] = useState(false)
-  const [lookupMessage, setLookupMessage] = useState<string | null>(null)
-  const [lookupDrafts, setLookupDrafts] = useState<Record<number, { source_name: string; towel_color: string; report_url: string }>>({})
-  const [lookupNewDraft, setLookupNewDraft] = useState<{ source_name: string; towel_color: string; report_url: string }>(toLookupDraft())
-  const [lookupSavingIds, setLookupSavingIds] = useState<Set<number>>(new Set())
-  const [lookupDeletingIds, setLookupDeletingIds] = useState<Set<number>>(new Set())
-  const [lookupCreating, setLookupCreating] = useState(false)
-  const [lookupClearing, setLookupClearing] = useState(false)
-  const [lookupMatchFilter, setLookupMatchFilter] = useState<'all' | 'matched' | 'unmatched'>('all')
-  const [lookupSearchText, setLookupSearchText] = useState('')
+  const [towelReloadKey, setTowelReloadKey] = useState(0)
 
   const [draftVersionId, setDraftVersionId] = useState<number | null>(null)
   const [creatingDraft, setCreatingDraft] = useState(false)
@@ -8863,29 +8844,10 @@ export default function TournamentDeskPage() {
     } catch { /* ignore */ }
   }, [tid])
 
-  const loadTemporaryPlayerLookups = useCallback(async () => {
-    if (!tid) return
-    try {
-      const resp = await getTemporaryPlayerLookups(tid)
-      setLookupItems(resp.items || [])
-    } catch {
-      setLookupItems([])
-    }
-  }, [tid])
-
-  useEffect(() => {
-    setLookupDrafts(
-      Object.fromEntries(
-        lookupItems.map((item) => [item.id, toLookupDraft(item)])
-      )
-    )
-  }, [lookupItems])
-
   useEffect(() => {
     loadSnapshot()
     loadCourtStates()
-    loadTemporaryPlayerLookups()
-  }, [loadSnapshot, loadCourtStates, loadTemporaryPlayerLookups])
+  }, [loadSnapshot, loadCourtStates])
 
   useEffect(() => {
     if (!tid) return
@@ -8939,8 +8901,8 @@ export default function TournamentDeskPage() {
     } else {
       loadSnapshot()
     }
-    loadTemporaryPlayerLookups()
-  }, [draftVersionId, loadSnapshot, loadTemporaryPlayerLookups])
+    setTowelReloadKey((key) => key + 1)
+  }, [draftVersionId, loadSnapshot])
 
   const refreshSnapshotAndLookups = useCallback(async () => {
     if (draftVersionId) {
@@ -8948,8 +8910,8 @@ export default function TournamentDeskPage() {
     } else {
       await loadSnapshot()
     }
-    await loadTemporaryPlayerLookups()
-  }, [draftVersionId, loadSnapshot, loadTemporaryPlayerLookups])
+    setTowelReloadKey((key) => key + 1)
+  }, [draftVersionId, loadSnapshot])
 
   useEffect(() => {
     if (activeTab === 'checkin' || activeTab === 'towels') {
@@ -9306,127 +9268,6 @@ export default function TournamentDeskPage() {
       setError(e instanceof Error ? e.message : 'Failed team check-in')
     }
   }, [tid, data, syncCheckInSide, runCheckInWithNotePrompt])
-
-  const handleImportTemporaryLookups = useCallback(async () => {
-    if (!tid) return
-    if (!lookupImportText.trim()) {
-      setLookupMessage('Paste Excel rows first.')
-      return
-    }
-    setLookupImporting(true)
-    setLookupMessage(null)
-    try {
-      const resp = await importTemporaryPlayerLookups(tid, lookupImportText)
-      setLookupItems(resp.items || [])
-      setLookupMessage(`Imported ${resp.imported_count} rows and replaced the previous towel list. Matched ${resp.matched_count} player${resp.matched_count === 1 ? '' : 's'}.`)
-      await refreshSnapshotAndLookups()
-    } catch (e) {
-      setLookupMessage(e instanceof Error ? e.message : 'Import failed')
-    } finally {
-      setLookupImporting(false)
-    }
-  }, [tid, lookupImportText, refreshSnapshotAndLookups])
-
-  const handleLookupDraftChange = useCallback((lookupId: number, field: 'source_name' | 'towel_color' | 'report_url', value: string) => {
-    setLookupDrafts((prev) => ({
-      ...prev,
-      [lookupId]: {
-        ...toLookupDraft(lookupItems.find((item) => item.id === lookupId)),
-        ...(prev[lookupId] || {}),
-        [field]: value,
-      },
-    }))
-  }, [lookupItems])
-
-  const handleCreateLookup = useCallback(async () => {
-    if (!tid) return
-    if (!lookupNewDraft.source_name.trim() || !lookupNewDraft.towel_color.trim()) {
-      setLookupMessage('Player name and towel color are required.')
-      return
-    }
-    setLookupCreating(true)
-    setLookupMessage(null)
-    try {
-      await createTemporaryPlayerLookup(tid, {
-        source_name: lookupNewDraft.source_name.trim(),
-        towel_color: lookupNewDraft.towel_color.trim(),
-        report_url: lookupNewDraft.report_url.trim() || null,
-      })
-      setLookupNewDraft(toLookupDraft())
-      setLookupMessage('Added towel row.')
-      await refreshSnapshotAndLookups()
-    } catch (e) {
-      setLookupMessage(e instanceof Error ? e.message : 'Failed to add towel row')
-    } finally {
-      setLookupCreating(false)
-    }
-  }, [tid, lookupNewDraft, refreshSnapshotAndLookups])
-
-  const handleSaveLookup = useCallback(async (lookupId: number) => {
-    if (!tid) return
-    const draft = lookupDrafts[lookupId]
-    if (!draft || !draft.source_name.trim() || !draft.towel_color.trim()) {
-      setLookupMessage('Player name and towel color are required.')
-      return
-    }
-    setLookupSavingIds((prev) => new Set(prev).add(lookupId))
-    setLookupMessage(null)
-    try {
-      const updated = await updateTemporaryPlayerLookup(tid, lookupId, {
-        source_name: draft.source_name.trim(),
-        towel_color: draft.towel_color.trim(),
-        report_url: draft.report_url.trim() || null,
-      })
-      setLookupItems((prev) => prev.map((item) => item.id === lookupId ? updated : item))
-      setLookupMessage(`Saved ${updated.source_name}.`)
-      await refreshSnapshotAndLookups()
-    } catch (e) {
-      setLookupMessage(e instanceof Error ? e.message : 'Failed to save towel row')
-    } finally {
-      setLookupSavingIds((prev) => {
-        const next = new Set(prev)
-        next.delete(lookupId)
-        return next
-      })
-    }
-  }, [tid, lookupDrafts, refreshSnapshotAndLookups])
-
-  const handleDeleteLookup = useCallback(async (lookupId: number) => {
-    if (!tid) return
-    setLookupDeletingIds((prev) => new Set(prev).add(lookupId))
-    setLookupMessage(null)
-    try {
-      await deleteTemporaryPlayerLookup(tid, lookupId)
-      setLookupItems((prev) => prev.filter((item) => item.id !== lookupId))
-      setLookupMessage('Deleted towel row.')
-      await refreshSnapshotAndLookups()
-    } catch (e) {
-      setLookupMessage(e instanceof Error ? e.message : 'Failed to delete towel row')
-    } finally {
-      setLookupDeletingIds((prev) => {
-        const next = new Set(prev)
-        next.delete(lookupId)
-        return next
-      })
-    }
-  }, [tid, refreshSnapshotAndLookups])
-
-  const handleClearAllLookups = useCallback(async () => {
-    if (!tid) return
-    setLookupClearing(true)
-    setLookupMessage(null)
-    try {
-      const resp = await clearTemporaryPlayerLookups(tid)
-      setLookupItems([])
-      setLookupDrafts({})
-      setLookupMessage(`Cleared ${resp.deleted_count} towel row${resp.deleted_count === 1 ? '' : 's'}.`)
-      await refreshSnapshotAndLookups()
-    } catch (e) {
-      setLookupMessage(e instanceof Error ? e.message : 'Failed to clear towel rows')
-    } finally {
-      setLookupClearing(false)
-    }
-  }, [tid, refreshSnapshotAndLookups])
 
   const formatReadyQueueLabel = useCallback((rq: ReadyQueueItem) => {
     const code = (rq.match_code || '').toUpperCase()
@@ -9863,55 +9704,6 @@ export default function TournamentDeskPage() {
             .sort((a, b) => a.match_number - b.match_number)
     ).filter(cm => !cm.match_ready)
 
-  const towelSlotSummaries = slotSections
-    .map((section) => {
-      const matches = getSectionCheckInMatches(section)
-      const counts = summarizeTowelCountsFromMatches(matches)
-      return {
-        key: section.key,
-        label: section.label,
-        matchCount: matches.length,
-        totalTowels: counts.reduce((sum, row) => sum + row.count, 0),
-        counts,
-      }
-    })
-    .filter(section => section.totalTowels > 0)
-
-  // Overall packing totals come from the imported towel roster (one row per player),
-  // not from match seats — otherwise partners who appear in multiple matches are double-counted.
-  const towelOverallCounts = summarizeTowelCountsFromLookup(lookupItems)
-  const towelOverallTotal = towelOverallCounts.reduce((sum, row) => sum + row.count, 0)
-  const towelOverallMax = towelOverallCounts.reduce((max, row) => Math.max(max, row.count), 0)
-  const towelSlotMax = towelSlotSummaries.reduce(
-    (max, section) => Math.max(max, ...section.counts.map(row => row.count), 0),
-    0
-  )
-  const matchedLookupCount = lookupItems.filter(item => item.matched).length
-  const unmatchedLookupCount = lookupItems.length - matchedLookupCount
-  const lookupSearchNeedle = lookupSearchText.trim().toLowerCase()
-  const filteredLookupItems = lookupItems
-    .filter((item) => {
-      if (lookupMatchFilter === 'matched' && !item.matched) return false
-      if (lookupMatchFilter === 'unmatched' && item.matched) return false
-      if (!lookupSearchNeedle) return true
-      const draft = lookupDrafts[item.id] || toLookupDraft(item)
-      const haystack = [
-        draft.source_name,
-        draft.towel_color,
-        draft.report_url,
-        item.source_name,
-        item.towel_color,
-      ]
-        .join(' ')
-        .toLowerCase()
-      return haystack.includes(lookupSearchNeedle)
-    })
-    .slice()
-    .sort((a, b) => {
-      // Unmatched first so desk staff can fix names quickly.
-      if (a.matched !== b.matched) return a.matched ? 1 : -1
-      return (a.source_name || '').localeCompare(b.source_name || '', undefined, { sensitivity: 'base' })
-    })
   const slotOrderByKey = new Map<string, number>()
   const slotLabelByKey = new Map<string, string>()
   const slotKeyBySlotId = new Map<number, string>()
@@ -10491,6 +10283,7 @@ export default function TournamentDeskPage() {
       const player = state.players[index]
       return {
         key: `${state.team_id || state.team_display}-${player?.player_id || index}`,
+        present: Boolean(player),
         towelColor: player?.towel_color || null,
         reportUrl: player?.report_url || null,
         checked: Boolean(state.team_checked_in || player?.checked_in),
@@ -10517,8 +10310,10 @@ export default function TournamentDeskPage() {
         justifyContent: 'center',
         minWidth: 0,
       }}>
-        {leftPlayer.towelColor ? (
-          <TowelColorPill colorName={leftPlayer.towelColor} reportUrl={leftPlayer.reportUrl} labelMode="swatch" />
+        {leftPlayer.present ? (
+          leftPlayer.towelColor ? (
+            <TowelColorPill colorName={leftPlayer.towelColor} reportUrl={leftPlayer.reportUrl} labelMode="swatch" />
+          ) : <MissingTowelMark eggHeight={14} />
         ) : <span style={{ width: 24, height: 14, display: 'inline-block' }} />}
         {renderCheckInPlayerCircle(leftPlayer.checked, leftPlayer.disabled, leftPlayer.onClick)}
         <span style={{
@@ -10536,8 +10331,10 @@ export default function TournamentDeskPage() {
           <TeamPhotoNameRow teamId={state.team_id} name={teamLabel} size={18} surface="check-in-desk" />
         </span>
         {renderCheckInPlayerCircle(rightPlayer.checked, rightPlayer.disabled, rightPlayer.onClick)}
-        {rightPlayer.towelColor ? (
-          <TowelColorPill colorName={rightPlayer.towelColor} reportUrl={rightPlayer.reportUrl} labelMode="swatch" />
+        {rightPlayer.present ? (
+          rightPlayer.towelColor ? (
+            <TowelColorPill colorName={rightPlayer.towelColor} reportUrl={rightPlayer.reportUrl} labelMode="swatch" />
+          ) : <MissingTowelMark eggHeight={14} />
         ) : <span style={{ width: 24, height: 14, display: 'inline-block' }} />}
       </div>
     )
@@ -11405,392 +11202,13 @@ export default function TournamentDeskPage() {
           </div>
         )}
 
-        {/* Towels Tab */}
-        {activeTab === 'towels' && (
-          <div>
-            {!isCheckInManagement ? (
-              <div style={{ color: '#888', fontSize: 13, fontStyle: 'italic' }}>
-                Enable Check-In Management from Actions in the Courts tab.
-              </div>
-            ) : (
-              <>
-                <div style={{ marginBottom: 10, fontSize: 13, color: '#546e7a', fontWeight: 700 }}>
-                  Towel import and planning
-                </div>
-                <div style={{ marginBottom: 10, fontSize: 12, color: '#607d8b' }}>
-                  Counts below are based on current check-in matches that are not marked ready yet.
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1.25fr 1fr', gap: 10, alignItems: 'start' }}>
-                  <div style={{ border: '1px solid #dfe4ea', borderRadius: 6, backgroundColor: '#fff' }}>
-                    <div style={{ padding: '8px 10px', borderBottom: '1px solid #eef2f5', fontSize: 14, fontWeight: 700, color: '#1a237e' }}>
-                      Towel Import
-                    </div>
-                    <div style={{ padding: 10 }}>
-                      <div style={{ marginBottom: 12, padding: 10, border: '1px solid #e2e8f0', borderRadius: 6, backgroundColor: '#f8fafc' }}>
-                        <div style={{ fontSize: 12, color: '#334155', fontWeight: 700, marginBottom: 8 }}>
-                          Add Player Manually
-                        </div>
-                        <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 1.5fr auto', gap: 8, alignItems: 'end' }}>
-                          <div>
-                            <div style={{ fontSize: 11, color: '#607d8b', marginBottom: 4 }}>Player Name</div>
-                            <input
-                              type="text"
-                              value={lookupNewDraft.source_name}
-                              onChange={e => setLookupNewDraft(prev => ({ ...prev, source_name: e.target.value }))}
-                              placeholder="Player name"
-                              style={{ width: '100%', padding: '6px 8px', borderRadius: 4, border: '1px solid #cbd5e1', fontSize: 12, boxSizing: 'border-box' }}
-                            />
-                          </div>
-                          <div>
-                            <div style={{ fontSize: 11, color: '#607d8b', marginBottom: 4 }}>Towel Color</div>
-                            <input
-                              type="text"
-                              value={lookupNewDraft.towel_color}
-                              onChange={e => setLookupNewDraft(prev => ({ ...prev, towel_color: e.target.value }))}
-                              placeholder="Lime"
-                              style={{ width: '100%', padding: '6px 8px', borderRadius: 4, border: '1px solid #cbd5e1', fontSize: 12, boxSizing: 'border-box' }}
-                            />
-                          </div>
-                          <div>
-                            <div style={{ fontSize: 11, color: '#607d8b', marginBottom: 4 }}>Report URL</div>
-                            <input
-                              type="text"
-                              value={lookupNewDraft.report_url}
-                              onChange={e => setLookupNewDraft(prev => ({ ...prev, report_url: e.target.value }))}
-                              placeholder="https://..."
-                              style={{ width: '100%', padding: '6px 8px', borderRadius: 4, border: '1px solid #cbd5e1', fontSize: 12, boxSizing: 'border-box' }}
-                            />
-                          </div>
-                          <button
-                            type="button"
-                            onClick={handleCreateLookup}
-                            disabled={lookupCreating}
-                            style={{
-                              padding: '7px 12px',
-                              border: 'none',
-                              borderRadius: 4,
-                              backgroundColor: '#2e7d32',
-                              color: '#fff',
-                              fontSize: 12,
-                              fontWeight: 700,
-                              cursor: lookupCreating ? 'default' : 'pointer',
-                              opacity: lookupCreating ? 0.6 : 1,
-                              height: 32,
-                            }}
-                          >
-                            {lookupCreating ? 'Adding...' : 'Add'}
-                          </button>
-                        </div>
-                      </div>
-                      <div style={{ fontSize: 12, color: '#546e7a', marginBottom: 6 }}>
-                        Paste tab-separated columns in this order: <strong>Player Name</strong>, <strong>Towel Color</strong>, <strong>Report URL</strong>. A header row is optional. The Report URL column is optional — leave it out or blank if you do not want the pill clickable.
-                      </div>
-                      <textarea
-                        value={lookupImportText}
-                        onChange={e => setLookupImportText(e.target.value)}
-                        placeholder={'Player Name\tTowel Color\tReport URL'}
-                        style={{ width: '100%', minHeight: 92, padding: '8px 10px', borderRadius: 6, border: '1px solid #cbd5e1', fontSize: 12, boxSizing: 'border-box', resize: 'vertical' }}
-                      />
-                      <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          onClick={handleImportTemporaryLookups}
-                          disabled={lookupImporting || lookupClearing}
-                          style={{
-                            padding: '6px 12px',
-                            border: 'none',
-                            borderRadius: 4,
-                            backgroundColor: '#1a237e',
-                            color: '#fff',
-                            fontSize: 12,
-                            fontWeight: 700,
-                            cursor: (lookupImporting || lookupClearing) ? 'default' : 'pointer',
-                            opacity: (lookupImporting || lookupClearing) ? 0.6 : 1,
-                          }}
-                        >
-                          {lookupImporting ? 'Importing...' : 'Import Towel Data'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleClearAllLookups}
-                          disabled={lookupClearing || lookupImporting || lookupItems.length === 0}
-                          style={{
-                            padding: '6px 12px',
-                            border: '1px solid #ef9a9a',
-                            borderRadius: 4,
-                            backgroundColor: '#fff5f5',
-                            color: '#c62828',
-                            fontSize: 12,
-                            fontWeight: 700,
-                            cursor: (lookupClearing || lookupImporting || lookupItems.length === 0) ? 'default' : 'pointer',
-                            opacity: (lookupClearing || lookupImporting || lookupItems.length === 0) ? 0.6 : 1,
-                          }}
-                        >
-                          {lookupClearing ? 'Clearing...' : 'Clear All Towels'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setLookupMatchFilter('all')}
-                          style={{
-                            padding: '2px 8px',
-                            borderRadius: 999,
-                            border: lookupMatchFilter === 'all' ? '1px solid #90a4ae' : '1px solid transparent',
-                            backgroundColor: lookupMatchFilter === 'all' ? '#eceff1' : 'transparent',
-                            fontSize: 12,
-                            color: '#546e7a',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                          }}
-                          title="Show all imported rows"
-                        >
-                          {lookupItems.length} imported row{lookupItems.length === 1 ? '' : 's'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setLookupMatchFilter(lookupMatchFilter === 'matched' ? 'all' : 'matched')}
-                          style={{
-                            padding: '2px 8px',
-                            borderRadius: 999,
-                            border: lookupMatchFilter === 'matched' ? '1px solid #81c784' : '1px solid transparent',
-                            backgroundColor: lookupMatchFilter === 'matched' ? '#e8f5e9' : 'transparent',
-                            fontSize: 12,
-                            color: '#2e7d32',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                          }}
-                          title="Show matched rows only"
-                        >
-                          {matchedLookupCount} matched
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setLookupMatchFilter(lookupMatchFilter === 'unmatched' ? 'all' : 'unmatched')}
-                          style={{
-                            padding: '2px 8px',
-                            borderRadius: 999,
-                            border: lookupMatchFilter === 'unmatched' ? '1px solid #ffb74d' : '1px solid transparent',
-                            backgroundColor: lookupMatchFilter === 'unmatched' ? '#fff3e0' : 'transparent',
-                            fontSize: 12,
-                            color: unmatchedLookupCount > 0 ? '#ef6c00' : '#607d8b',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                          }}
-                          title="Show unmatched rows only"
-                        >
-                          {unmatchedLookupCount} unmatched
-                        </button>
-                        {lookupMessage && (
-                          <span style={{ fontSize: 12, color: lookupMessage.toLowerCase().includes('fail') ? '#c62828' : '#2e7d32' }}>
-                            {lookupMessage}
-                          </span>
-                        )}
-                      </div>
-                      {lookupItems.length > 0 && (
-                        <div style={{ marginTop: 10, maxHeight: 300, overflow: 'auto', borderTop: '1px solid #eef2f5', paddingTop: 8 }}>
-                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
-                            <div style={{ fontSize: 12, color: '#334155', fontWeight: 700 }}>
-                              Color Table
-                              {lookupMatchFilter !== 'all' && (
-                                <span style={{ marginLeft: 6, fontWeight: 600, color: '#607d8b' }}>
-                                  · {lookupMatchFilter}
-                                </span>
-                              )}
-                              <span style={{ marginLeft: 6, fontWeight: 600, color: '#90a4ae' }}>
-                                ({filteredLookupItems.length})
-                              </span>
-                            </div>
-                            <input
-                              type="search"
-                              value={lookupSearchText}
-                              onChange={(e) => setLookupSearchText(e.target.value)}
-                              placeholder="Find name or color…"
-                              style={{
-                                width: 180,
-                                maxWidth: '100%',
-                                padding: '5px 8px',
-                                borderRadius: 4,
-                                border: '1px solid #cbd5e1',
-                                fontSize: 12,
-                                boxSizing: 'border-box',
-                              }}
-                            />
-                          </div>
-                          {filteredLookupItems.length === 0 ? (
-                            <div style={{ fontSize: 12, color: '#888', padding: '4px 0 8px' }}>
-                              No rows match this filter.
-                              {(lookupMatchFilter !== 'all' || lookupSearchNeedle) && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setLookupMatchFilter('all')
-                                    setLookupSearchText('')
-                                  }}
-                                  style={{
-                                    marginLeft: 8,
-                                    padding: 0,
-                                    border: 'none',
-                                    background: 'none',
-                                    color: '#1565c0',
-                                    fontSize: 12,
-                                    fontWeight: 700,
-                                    cursor: 'pointer',
-                                    textDecoration: 'underline',
-                                  }}
-                                >
-                                  Clear filters
-                                </button>
-                              )}
-                            </div>
-                          ) : null}
-                          <div style={{ display: 'grid', gap: 8 }}>
-                            {filteredLookupItems.map((item) => {
-                              const draft = lookupDrafts[item.id] || toLookupDraft(item)
-                              const saving = lookupSavingIds.has(item.id)
-                              const deleting = lookupDeletingIds.has(item.id)
-                              return (
-                                <div key={item.id} style={{ display: 'grid', gridTemplateColumns: '1.45fr 1fr 1.4fr auto auto', gap: 8, alignItems: 'center', padding: '6px 0', fontSize: 12, color: '#455a64', borderBottom: '1px dotted #eef2f5' }}>
-                                  <input
-                                    type="text"
-                                    value={draft.source_name}
-                                    onChange={e => handleLookupDraftChange(item.id, 'source_name', e.target.value)}
-                                    style={{ width: '100%', padding: '6px 8px', borderRadius: 4, border: '1px solid #cbd5e1', fontSize: 12, boxSizing: 'border-box' }}
-                                  />
-                                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, alignItems: 'center' }}>
-                                    <input
-                                      type="text"
-                                      value={draft.towel_color}
-                                      onChange={e => handleLookupDraftChange(item.id, 'towel_color', e.target.value)}
-                                      style={{ width: '100%', padding: '6px 8px', borderRadius: 4, border: '1px solid #cbd5e1', fontSize: 12, boxSizing: 'border-box' }}
-                                    />
-                                    <div style={{ minHeight: 18, display: 'flex', alignItems: 'center' }}>
-                                      <TowelColorPill colorName={draft.towel_color || null} reportUrl={draft.report_url || null} />
-                                    </div>
-                                  </div>
-                                  <input
-                                    type="text"
-                                    value={draft.report_url}
-                                    onChange={e => handleLookupDraftChange(item.id, 'report_url', e.target.value)}
-                                    placeholder="https://..."
-                                    style={{ width: '100%', padding: '6px 8px', borderRadius: 4, border: '1px solid #cbd5e1', fontSize: 12, boxSizing: 'border-box' }}
-                                  />
-                                  <div style={{ display: 'grid', gap: 4, justifyItems: 'start' }}>
-                                    <span style={{ color: item.matched ? '#2e7d32' : '#ef6c00', fontWeight: 700 }}>
-                                      {item.matched ? 'Matched' : 'Unmatched'}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleSaveLookup(item.id)}
-                                      disabled={saving || deleting}
-                                      style={{
-                                        padding: '5px 10px',
-                                        border: 'none',
-                                        borderRadius: 4,
-                                        backgroundColor: '#1565c0',
-                                        color: '#fff',
-                                        fontSize: 11,
-                                        fontWeight: 700,
-                                        cursor: (saving || deleting) ? 'default' : 'pointer',
-                                        opacity: (saving || deleting) ? 0.6 : 1,
-                                      }}
-                                    >
-                                      {saving ? 'Saving...' : 'Save'}
-                                    </button>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteLookup(item.id)}
-                                    disabled={saving || deleting}
-                                    style={{
-                                      padding: '5px 10px',
-                                      border: '1px solid #ef9a9a',
-                                      borderRadius: 4,
-                                      backgroundColor: '#fff5f5',
-                                      color: '#c62828',
-                                      fontSize: 11,
-                                      fontWeight: 700,
-                                      cursor: (saving || deleting) ? 'default' : 'pointer',
-                                      opacity: (saving || deleting) ? 0.6 : 1,
-                                    }}
-                                  >
-                                    {deleting ? 'Removing...' : 'Remove'}
-                                  </button>
-                                </div>
-                              )
-                            })}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div style={{ border: '1px solid #dfe4ea', borderRadius: 6, backgroundColor: '#fff' }}>
-                    <div style={{ padding: '8px 10px', borderBottom: '1px solid #eef2f5', fontSize: 14, fontWeight: 700, color: '#1a237e' }}>
-                      Overall Color Totals
-                    </div>
-                    <div style={{ padding: 10 }}>
-                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 }}>
-                        <div style={{ padding: '8px 10px', borderRadius: 6, backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', minWidth: 108 }}>
-                          <div style={{ fontSize: 11, color: '#607d8b', textTransform: 'uppercase', fontWeight: 700 }}>Total Towels</div>
-                          <div style={{ fontSize: 22, fontWeight: 800, color: '#1e293b' }}>{towelOverallTotal}</div>
-                        </div>
-                        <div style={{ padding: '8px 10px', borderRadius: 6, backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', minWidth: 108 }}>
-                          <div style={{ fontSize: 11, color: '#607d8b', textTransform: 'uppercase', fontWeight: 700 }}>Colors Used</div>
-                          <div style={{ fontSize: 22, fontWeight: 800, color: '#1e293b' }}>{towelOverallCounts.length}</div>
-                        </div>
-                        <div style={{ padding: '8px 10px', borderRadius: 6, backgroundColor: '#f8fafc', border: '1px solid #e2e8f0', minWidth: 108 }}>
-                          <div style={{ fontSize: 11, color: '#607d8b', textTransform: 'uppercase', fontWeight: 700 }}>Time Slots</div>
-                          <div style={{ fontSize: 22, fontWeight: 800, color: '#1e293b' }}>{towelSlotSummaries.length}</div>
-                        </div>
-                      </div>
-                      {towelOverallCounts.length === 0 ? (
-                        <div style={{ fontSize: 12, color: '#888' }}>No towel colors in the imported roster yet.</div>
-                      ) : (
-                        <div style={{ display: 'grid', gap: 8 }}>
-                          {towelOverallCounts.map((row) => (
-                            <TowelCountBar key={row.colorName} colorName={row.colorName} count={row.count} maxCount={towelOverallMax} />
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div style={{ marginTop: 10, border: '1px solid #dfe4ea', borderRadius: 6, backgroundColor: '#fff' }}>
-                  <div style={{ padding: '8px 10px', borderBottom: '1px solid #eef2f5', fontSize: 14, fontWeight: 700, color: '#1a237e' }}>
-                    Color Totals By Time Slot
-                  </div>
-                  <div style={{ padding: 10 }}>
-                    {towelSlotSummaries.length === 0 ? (
-                      <div style={{ fontSize: 12, color: '#888' }}>No time slots currently need towels.</div>
-                    ) : (
-                      <div style={{ display: 'grid', gap: 10 }}>
-                        {towelSlotSummaries.map((section) => (
-                          <div key={section.key} style={{ border: '1px solid #e2e8f0', borderRadius: 6, padding: 10, backgroundColor: '#fcfdff' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
-                              <div>
-                                <div style={{ fontSize: 13, fontWeight: 700, color: '#1e293b' }}>{section.label}</div>
-                                <div style={{ fontSize: 11, color: '#607d8b' }}>
-                                  {section.matchCount} match{section.matchCount === 1 ? '' : 'es'} needing check-in
-                                </div>
-                              </div>
-                              <div style={{ padding: '5px 9px', borderRadius: 999, backgroundColor: '#e8f0fe', color: '#1a237e', fontSize: 12, fontWeight: 800 }}>
-                                {section.totalTowels} total towels
-                              </div>
-                            </div>
-                            <div style={{ display: 'grid', gap: 8 }}>
-                              {section.counts.map((row) => (
-                                <TowelCountBar key={`${section.key}-${row.colorName}`} colorName={row.colorName} count={row.count} maxCount={towelSlotMax} />
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
+        {activeTab === 'towels' && tid && (
+          <TowelsTab
+            tournamentId={tid}
+            versionId={data.version_id}
+            reloadKey={towelReloadKey}
+            onCorrected={() => { void loadSnapshot(data.version_id) }}
+          />
         )}
 
         {/* Schedule Tab */}

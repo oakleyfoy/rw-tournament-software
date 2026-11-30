@@ -382,14 +382,10 @@ def _person_name_tokens(value: Optional[str]) -> List[str]:
 
 
 def _towel_names_compatible(candidate: Optional[str], lookup_name: Optional[str]) -> bool:
-    """Same person for a towel. First name alone is not enough when both sides have a last name."""
-    left = _person_name_tokens(candidate)
-    right = _person_name_tokens(lookup_name)
-    if not left or not right or left[0] != right[0]:
-        return False
-    if len(left) >= 2 and len(right) >= 2:
-        return left[-1] == right[-1]
-    return True
+    """Same person for a towel only when the full names match. A shared first name is not a match."""
+    from app.services.towel_roster import names_are_exact_person_match
+
+    return names_are_exact_person_match(candidate, lookup_name)
 
 
 def _registered_name_word(token: str) -> str:
@@ -474,16 +470,6 @@ def _lookup_row_for_names(
             row = lookup_by_name.get(alias)
             if row is not None and _towel_names_compatible(name, row.source_name or row.normalized_name):
                 return row
-    for name in names:
-        if not (name or "").strip():
-            continue
-        short_alias = _lookup_short_name_key(name)
-        if not short_alias or short_alias in ambiguous_short_names:
-            continue
-        row = unique_lookup_by_short_name.get(short_alias)
-        if row is None or not _towel_names_compatible(name, row.source_name or row.normalized_name):
-            continue
-        return row
     return None
 
 
@@ -1119,10 +1105,25 @@ class TemporaryPlayerLookupUpsertRequest(BaseModel):
     report_url: Optional[str] = None
 
 
+class TowelExceptionRetryRequest(BaseModel):
+    identity: Optional[str] = None
+
+
+class TowelExceptionAssignRequest(BaseModel):
+    identity: str
+    towel_color: str
+
+
+class TowelExceptionMatchRequest(BaseModel):
+    identity: str
+    rw_id: str
+
+
 class TemporaryPlayerLookupImportResponse(BaseModel):
     tournament_id: int
     imported_count: int
     matched_count: int
+    rejected_names: List[str] = []
     items: List[TemporaryPlayerLookupItem]
 
 
@@ -1611,6 +1612,11 @@ def _build_checkin_snapshot(
     ambiguous_short_names = _ambiguous_person_short_names(
         _known_person_labels(list(tournament_players), tournament_teams)
     )
+    from app.services.towel_inventory import load_towel_inventory, slot_towel_index
+
+    towel_by_slot = slot_towel_index(
+        load_towel_inventory(session, tournament.id, version_id=version.id if version is not None else None)
+    )
     players_by_identity: Dict[str, List[Player]] = {}
     for person in tournament_players:
         if person.id is None:
@@ -1761,14 +1767,22 @@ def _build_checkin_snapshot(
                             )
                     if checked and checked_at:
                         side_player_times.append(checked_at)
+                    lineup_slot = slot_by_team_player.get((team_id, pid)) if team_id else None
+                    assigned_towel = towel_by_slot.get((team_id, lineup_slot)) if team_id and lineup_slot else None
+                    if assigned_towel is not None:
+                        towel_color = assigned_towel.get("towelColor")
+                        report_url = assigned_towel.get("reportUrl")
+                    else:
+                        towel_color = lookup_row.towel_color if lookup_row else None
+                        report_url = lookup_row.report_url if lookup_row else None
                     player_states.append(
                         PlayerCheckInState(
                             player_id=pid,
                             player_display=(p.display_name or p.full_name) if p else f"Player {pid}",
                             checked_in=checked,
                             checked_in_at=checked_at.isoformat() if checked_at else None,
-                            towel_color=lookup_row.towel_color if lookup_row else None,
-                            report_url=lookup_row.report_url if lookup_row else None,
+                            towel_color=towel_color,
+                            report_url=report_url,
                             phone_e164=_checkin_contact_phone(team_obj, p, slot_by_team_player.get((team_id, pid)) if team_id else None),
                             sms_consent=p.sms_consent_status if p else None,
                             lineup_slot=slot_by_team_player.get((team_id, pid)) if team_id else None,
@@ -1779,7 +1793,7 @@ def _build_checkin_snapshot(
                 for state in player_states:
                     represented_names.update(_lookup_name_keys(state.player_display))
                 if (fill_partners or not player_states) and len(player_states) < 2:
-                    for slot_candidates in slot_name_candidates:
+                    for slot_offset, slot_candidates in enumerate(slot_name_candidates, start=1):
                         slot_keys: set[str] = set()
                         for name in slot_candidates:
                             slot_keys.update(_lookup_name_keys(name))
@@ -1808,14 +1822,21 @@ def _build_checkin_snapshot(
                         fallback_checked_at = fallback_checkin.checked_in_at if fallback_checkin else None
                         if fallback_checked and fallback_checked_at:
                             side_player_times.append(fallback_checked_at)
+                        assigned_towel = towel_by_slot.get((team_id, slot_offset)) if team_id else None
+                        if assigned_towel is not None:
+                            towel_color = assigned_towel.get("towelColor")
+                            report_url = assigned_towel.get("reportUrl")
+                        else:
+                            towel_color = lookup_row.towel_color if lookup_row else None
+                            report_url = lookup_row.report_url if lookup_row else None
                         player_states.append(
                             PlayerCheckInState(
                                 player_id=fallback_player_id,
                                 player_display=fallback_name,
                                 checked_in=fallback_checked,
                                 checked_in_at=fallback_checked_at.isoformat() if fallback_checked_at else None,
-                                towel_color=lookup_row.towel_color if lookup_row else None,
-                                report_url=lookup_row.report_url if lookup_row else None,
+                                towel_color=towel_color,
+                                report_url=report_url,
                                 phone_e164=_checkin_contact_phone(
                                     team_obj,
                                     fallback_player,
@@ -3649,6 +3670,98 @@ def get_temporary_player_lookups(
     )
 
 
+@router.get("/desk/tournaments/{tournament_id}/towel-inventory")
+def get_towel_inventory(
+    tournament_id: int,
+    version_id: Optional[int] = None,
+    session: Session = Depends(get_session),
+):
+    tournament = session.get(Tournament, tournament_id)
+    if not tournament:
+        raise HTTPException(status_code=404, detail="Tournament not found")
+    from app.services.towel_inventory import load_towel_inventory
+    from app.services.towel_roster import reconcile_towel_roster
+
+    reconcile_towel_roster(session, tournament_id)
+    inventory = load_towel_inventory(session, tournament_id, version_id=version_id)
+    session.commit()
+    return {"tournament_id": tournament_id, **inventory}
+
+
+def _towel_exception_response(tournament_id: int, inventory: dict) -> dict:
+    return {"tournament_id": tournament_id, **inventory}
+
+
+@router.post("/desk/tournaments/{tournament_id}/towel-exceptions/retry")
+def retry_towel_exceptions(
+    tournament_id: int,
+    payload: TowelExceptionRetryRequest,
+    version_id: Optional[int] = None,
+    session: Session = Depends(get_session),
+):
+    tournament = session.get(Tournament, tournament_id)
+    if not tournament:
+        raise HTTPException(status_code=404, detail="Tournament not found")
+    from app.services.towel_inventory import retry_rwos_towel_matches
+
+    inventory = retry_rwos_towel_matches(session, tournament_id, version_id=version_id)
+    if payload.identity:
+        players = inventory.get("players") or []
+        if not any(isinstance(row, dict) and row.get("identity") == payload.identity for row in players):
+            raise HTTPException(status_code=404, detail="That player is not on the Teams list.")
+    return _towel_exception_response(tournament_id, inventory)
+
+
+@router.post("/desk/tournaments/{tournament_id}/towel-exceptions/assign")
+def assign_towel_exception(
+    tournament_id: int,
+    payload: TowelExceptionAssignRequest,
+    version_id: Optional[int] = None,
+    session: Session = Depends(get_session),
+):
+    tournament = session.get(Tournament, tournament_id)
+    if not tournament:
+        raise HTTPException(status_code=404, detail="Tournament not found")
+    from app.services.towel_inventory import assign_manual_towel_color
+
+    try:
+        inventory = assign_manual_towel_color(
+            session,
+            tournament_id,
+            payload.identity,
+            payload.towel_color,
+            version_id=version_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _towel_exception_response(tournament_id, inventory)
+
+
+@router.post("/desk/tournaments/{tournament_id}/towel-exceptions/match")
+def match_towel_exception(
+    tournament_id: int,
+    payload: TowelExceptionMatchRequest,
+    version_id: Optional[int] = None,
+    session: Session = Depends(get_session),
+):
+    tournament = session.get(Tournament, tournament_id)
+    if not tournament:
+        raise HTTPException(status_code=404, detail="Tournament not found")
+    from app.services.towel_inventory import match_player_to_rwos
+
+    try:
+        inventory = match_player_to_rwos(
+            session,
+            tournament_id,
+            payload.identity,
+            payload.rw_id,
+            version_id=version_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _towel_exception_response(tournament_id, inventory)
+
+
 @router.post(
     "/desk/tournaments/{tournament_id}/temporary-player-lookups/import",
     response_model=TemporaryPlayerLookupImportResponse,
@@ -3662,20 +3775,48 @@ def import_temporary_player_lookups(
     if not tournament:
         raise HTTPException(status_code=404, detail="Tournament not found")
 
+    from app.services.towel_inventory import roster_player_for_exact_name
+
     parsed_rows = _parse_temporary_player_lookup_rows(payload.raw_text)
-    resolved_rows = _resolve_lookup_player_ids(session, tournament_id, parsed_rows)
+    accepted_rows = []
+    rejected_names: List[str] = []
+    for row in parsed_rows:
+        if roster_player_for_exact_name(session, tournament_id, row.get("source_name") or "") is None:
+            rejected_names.append(row.get("source_name") or "")
+            continue
+        accepted_rows.append(row)
+    resolved_rows = _resolve_lookup_player_ids(session, tournament_id, accepted_rows)
 
     existing_rows = session.exec(
         select(TemporaryPlayerLookup).where(TemporaryPlayerLookup.tournament_id == tournament_id)
     ).all()
-    for row in existing_rows:
-        session.delete(row)
-    session.flush()
+    existing_by_name = {}
+    for existing in existing_rows:
+        from app.services.towel_roster import exact_person_name
+
+        key = exact_person_name(existing.source_name)
+        if key and key not in existing_by_name:
+            existing_by_name[key] = existing
 
     created_rows: List[TemporaryPlayerLookup] = []
     matched_count = 0
     response_items: List[TemporaryPlayerLookupItem] = []
     for row in resolved_rows:
+        from app.services.towel_roster import exact_person_name
+
+        existing = existing_by_name.get(exact_person_name(row.get("source_name")))
+        if existing is not None:
+            existing.player_id = row.get("player_id")
+            existing.source_name = row["source_name"] or existing.source_name
+            existing.normalized_name = row["normalized_name"] or existing.normalized_name
+            existing.towel_color = row["towel_color"] or ""
+            existing.manual_towel_color = row["towel_color"] or None
+            existing.report_url = row.get("report_url")
+            existing.updated_at = datetime.now(timezone.utc)
+            session.add(existing)
+            created_rows.append(existing)
+            matched_count += 1
+            continue
         lookup_row = TemporaryPlayerLookup(
             tournament_id=tournament_id,
             player_id=row.get("player_id"),
@@ -3686,7 +3827,9 @@ def import_temporary_player_lookups(
             source_email=row.get("source_email"),
             normalized_email=row.get("normalized_email"),
             towel_color=row["towel_color"] or "",
+            manual_towel_color=row["towel_color"] or None,
             report_url=row.get("report_url"),
+            source="manual",
         )
         matched = bool(row.get("matched_by_name"))
         if matched:
@@ -3715,6 +3858,7 @@ def import_temporary_player_lookups(
         tournament_id=tournament_id,
         imported_count=len(created_rows),
         matched_count=matched_count,
+        rejected_names=rejected_names,
         items=response_items,
     )
 
@@ -3732,7 +3876,40 @@ def create_temporary_player_lookup(
     if not tournament:
         raise HTTPException(status_code=404, detail="Tournament not found")
 
+    from app.services.towel_inventory import roster_player_for_exact_name
+
+    if roster_player_for_exact_name(session, tournament_id, payload.source_name) is None:
+        raise HTTPException(
+            status_code=400,
+            detail="That name is not an exact match for a player on the Teams list.",
+        )
+    from app.services.towel_roster import exact_person_name
+
     resolved = _resolve_single_lookup_row(session, tournament_id, payload)
+    existing_rows = session.exec(
+        select(TemporaryPlayerLookup).where(TemporaryPlayerLookup.tournament_id == tournament_id)
+    ).all()
+    lookup_row = next(
+        (
+            row
+            for row in existing_rows
+            if exact_person_name(row.source_name) == exact_person_name(payload.source_name)
+        ),
+        None,
+    )
+    if lookup_row is not None:
+        lookup_row.player_id = resolved.get("player_id")
+        lookup_row.source_name = resolved["source_name"] or lookup_row.source_name
+        lookup_row.normalized_name = resolved["normalized_name"] or lookup_row.normalized_name
+        lookup_row.towel_color = resolved["towel_color"] or ""
+        lookup_row.manual_towel_color = resolved["towel_color"] or None
+        lookup_row.report_url = resolved.get("report_url")
+        lookup_row.updated_at = datetime.now(timezone.utc)
+        session.add(lookup_row)
+        session.commit()
+        session.refresh(lookup_row)
+        matched_names = _compute_lookup_matched_names(session, tournament_id)
+        return _serialize_lookup_items([lookup_row], matched_names)[0]
     lookup_row = TemporaryPlayerLookup(
         tournament_id=tournament_id,
         player_id=resolved.get("player_id"),
@@ -3743,7 +3920,9 @@ def create_temporary_player_lookup(
         source_email=resolved.get("source_email"),
         normalized_email=resolved.get("normalized_email"),
         towel_color=resolved["towel_color"] or "",
+        manual_towel_color=resolved["towel_color"] or None,
         report_url=resolved.get("report_url"),
+        source="manual",
     )
     session.add(lookup_row)
     session.commit()
@@ -3780,6 +3959,7 @@ def update_temporary_player_lookup(
     lookup_row.source_email = resolved.get("source_email")
     lookup_row.normalized_email = resolved.get("normalized_email")
     lookup_row.towel_color = resolved["towel_color"] or ""
+    lookup_row.manual_towel_color = resolved["towel_color"] or None
     lookup_row.report_url = resolved.get("report_url")
     lookup_row.updated_at = datetime.now(timezone.utc)
     session.add(lookup_row)

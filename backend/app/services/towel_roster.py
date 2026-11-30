@@ -40,6 +40,9 @@ class EligiblePlayer:
     email: Optional[str]
     team_key: Optional[str]
     lineup_slot: int
+    team_id: Optional[int] = None
+    team_ids: list[int] = field(default_factory=list)
+    slots: list[tuple[int, int]] = field(default_factory=list)
 
 
 @dataclass
@@ -65,6 +68,27 @@ def is_placeholder_name(value: Optional[str]) -> bool:
 
 def normalize_person_name(value: Optional[str]) -> str:
     return re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip()
+
+
+def exact_person_name(value: Optional[str]) -> str:
+    """Case-folded full name. Apostrophes and hyphens stay, so compound surnames do not collapse.
+
+    A trailing ", City, ST" is removed only when the part before the comma is already a full name.
+    """
+    text = (value or "").casefold().replace("’", "'").replace("`", "'")
+    if "," in text:
+        head = text.split(",", 1)[0].strip()
+        if len(head.split()) >= 2:
+            text = head
+    text = re.sub(r"[^a-z0-9'\- ]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def names_are_exact_person_match(left: Optional[str], right: Optional[str]) -> bool:
+    """True only when both full names normalize to the same text. A first name is not a full name."""
+    candidate = exact_person_name(left)
+    existing = exact_person_name(right)
+    return bool(candidate and candidate == existing)
 
 
 def displayed_towel_color(value: Optional[str]) -> str:
@@ -119,13 +143,8 @@ def team_slot_rw_ids(team: Team) -> tuple[Optional[str], Optional[str]]:
 
 
 def _names_compatible(candidate: str, existing: str) -> bool:
-    left = normalize_person_name(candidate).split()
-    right = normalize_person_name(existing).split()
-    if not left or not right or left[0] != right[0]:
-        return False
-    if len(left) >= 2 and len(right) >= 2:
-        return left[-1] == right[-1]
-    return True
+    """Exact full-name match. Shared first names are different players."""
+    return names_are_exact_person_match(candidate, existing)
 
 
 def _snapshot_by_key(import_row: Optional[TournamentImport]) -> dict[str, SnapshotTeam]:
@@ -152,7 +171,7 @@ def eligible_players(session: Session, tournament_id: int) -> list[EligiblePlaye
     ).all()
     snapshot_by_key = _latest_snapshot_by_key(session, tournament_id)
     players: list[EligiblePlayer] = []
-    seen: set[str] = set()
+    seen: dict[str, EligiblePlayer] = {}
     for team in teams:
         if not team_is_active(team):
             continue
@@ -176,21 +195,30 @@ def eligible_players(session: Session, tournament_id: int) -> list[EligiblePlaye
                 continue
             if is_placeholder_name(name):
                 continue
-            identity = f"rw:{rw_id}" if rw_id else f"name:{normalize_person_name(name)}"
-            if not identity or identity in seen or identity == "name:":
+            identity = f"rw:{rw_id}" if rw_id else f"name:{exact_person_name(name)}"
+            if not identity or identity == "name:":
                 continue
-            seen.add(identity)
-            players.append(
-                EligiblePlayer(
-                    identity=identity,
-                    rw_id=rw_id,
-                    name=name,
-                    phone=(contact[0] or "").strip() or None,
-                    email=(contact[1] or "").strip() or None,
-                    team_key=team.source_team_key,
-                    lineup_slot=slot,
-                )
+            existing = seen.get(identity)
+            if existing is not None:
+                if team.id is not None and team.id not in existing.team_ids:
+                    existing.team_ids.append(team.id)
+                if team.id is not None and (team.id, slot) not in existing.slots:
+                    existing.slots.append((team.id, slot))
+                continue
+            player = EligiblePlayer(
+                identity=identity,
+                rw_id=rw_id,
+                name=name,
+                phone=(contact[0] or "").strip() or None,
+                email=(contact[1] or "").strip() or None,
+                team_key=team.source_team_key,
+                lineup_slot=slot,
+                team_id=team.id,
+                team_ids=[team.id] if team.id is not None else [],
+                slots=[(team.id, slot)] if team.id is not None else [],
             )
+            seen[identity] = player
+            players.append(player)
     return players
 
 

@@ -10,7 +10,7 @@ import {
 } from './firstMatchCheckIn'
 import type { CheckInMatchItem, DeskMatchItem } from '../../api/client'
 import PlayerNotesDialog, { type StaffNote } from './PlayerNotesDialog'
-import { TowelColorPill } from './towelColor'
+import { MissingTowelMark, TowelColorPill } from './towelColor'
 
 export type PlayerStaffNote = StaffNote
 
@@ -58,7 +58,7 @@ function dayButtonLabel(day: string, fallback: string): string {
 
 function TowelEgg({ colorName, eggHeight }: { colorName: string | null; eggHeight: number }) {
   if (!colorName) {
-    return <span title="No towel assigned" style={{ width: eggHeight - 2, height: eggHeight, borderRadius: '50%', border: '1px dashed #90a4ae', display: 'inline-block', flexShrink: 0 }} />
+    return <MissingTowelMark eggHeight={eggHeight} />
   }
   return <TowelColorPill colorName={colorName} labelMode="egg" eggHeight={eggHeight} />
 }

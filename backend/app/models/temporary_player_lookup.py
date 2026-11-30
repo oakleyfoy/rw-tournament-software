@@ -37,6 +37,8 @@ class TemporaryPlayerLookup(SQLModel, table=True):
 
     towel_color: str
     report_url: Optional[str] = Field(default=None)
+    manual_towel_color: Optional[str] = Field(default=None)
+    manual_match_rw_id: Optional[str] = Field(default=None, index=True)
     source: Optional[str] = Field(default=None, index=True)
     source_team_key: Optional[str] = Field(default=None, index=True)
     lineup_slot: Optional[int] = Field(default=None)

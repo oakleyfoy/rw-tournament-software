@@ -111,6 +111,7 @@ class SnapshotPlayer:
     sms_consent_source: Optional[str] = None
     sms_consent_at: Optional[str] = None
     sms_consent_record_key: Optional[str] = None
+    report_url: Optional[str] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -136,6 +137,8 @@ class SnapshotPlayer:
             "sms_consent_at": self.sms_consent_at,
             "smsConsentRecordKey": self.sms_consent_record_key,
             "sms_consent_record_key": self.sms_consent_record_key,
+            "reportUrl": self.report_url,
+            "report_url": self.report_url,
         }
 
     @classmethod
@@ -161,6 +164,9 @@ class SnapshotPlayer:
             sms_consent_at=present_optional_text(payload.get("smsConsentAt") or payload.get("sms_consent_at")),
             sms_consent_record_key=present_optional_text(
                 payload.get("smsConsentRecordKey") or payload.get("sms_consent_record_key")
+            ),
+            report_url=present_optional_text(
+                payload.get("reportUrl") or payload.get("report_url") or payload.get("towelReportUrl")
             ),
         )
 
