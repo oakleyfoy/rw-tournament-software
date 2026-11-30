@@ -78,15 +78,44 @@ def towel_color_assigned(value: Optional[str]) -> bool:
     return displayed_towel_color(value) != UNASSIGNED_TOWEL
 
 
-def _slot_names(team: Team) -> tuple[str, str]:
-    source = (team.display_name or "").strip() or (team.name or "").strip()
-    parts = [part.strip() for part in _NAME_SPLIT.split(source) if part.strip()] if source else []
+def _split_pair(value: Optional[str]) -> tuple[str, str]:
+    parts = [part.strip() for part in _NAME_SPLIT.split(value or "") if part.strip()]
     if len(parts) >= 2:
         return parts[0], parts[1]
     if len(parts) == 1:
         return parts[0], ""
-    fallback = f"Team {team.id}"
-    return f"{fallback} Player 1", f"{fallback} Player 2"
+    return "", ""
+
+
+def _pair_score(pair: tuple[str, str]) -> tuple[int, int]:
+    real = sum(1 for name in pair if name and not is_placeholder_name(name))
+    words = sum(len(name.split()) for name in pair)
+    return real, words
+
+
+def _slot_names(team: Team) -> tuple[str, str]:
+    candidates = [_split_pair(team.name), _split_pair(team.display_name)]
+    candidates = [pair for pair in candidates if pair != ("", "")]
+    if not candidates:
+        fallback = f"Team {team.id}"
+        return f"{fallback} Player 1", f"{fallback} Player 2"
+    return max(candidates, key=_pair_score)
+
+
+def _rw_pair_from_key(source_team_key: Optional[str]) -> tuple[Optional[str], Optional[str]]:
+    left, separator, right = (source_team_key or "").partition("/")
+    if not separator:
+        return None, None
+    return real_rw_id(left), real_rw_id(right)
+
+
+def team_slot_rw_ids(team: Team) -> tuple[Optional[str], Optional[str]]:
+    """Player ids stored on the team, filled from the team key when those columns are still empty."""
+    stored = (real_rw_id(team.player1_rw_id), real_rw_id(team.player2_rw_id))
+    parsed = _rw_pair_from_key(team.source_team_key)
+    if stored == (None, None):
+        return parsed
+    return (stored[0] or parsed[0], stored[1] or parsed[1])
 
 
 def _names_compatible(candidate: str, existing: str) -> bool:
@@ -99,22 +128,51 @@ def _names_compatible(candidate: str, existing: str) -> bool:
     return True
 
 
+def _snapshot_by_key(import_row: Optional[TournamentImport]) -> dict[str, SnapshotTeam]:
+    if import_row is None:
+        return {}
+    keyed: dict[str, SnapshotTeam] = {}
+    for team in parse_teams(import_snapshot_teams(import_row)):
+        keyed[team.team_key] = team
+        left, separator, right = team.team_key.partition("/")
+        if separator:
+            keyed.setdefault(f"{right}/{left}", team)
+    return keyed
+
+
+def _latest_snapshot_by_key(session: Session, tournament_id: int) -> dict[str, SnapshotTeam]:
+    from app.services.rw_os_import import get_latest_import_for_tournament
+
+    return _snapshot_by_key(get_latest_import_for_tournament(session, tournament_id))
+
+
 def eligible_players(session: Session, tournament_id: int) -> list[EligiblePlayer]:
     teams = session.exec(
         select(Team).join(Event, Event.id == Team.event_id).where(Event.tournament_id == tournament_id)
     ).all()
+    snapshot_by_key = _latest_snapshot_by_key(session, tournament_id)
     players: list[EligiblePlayer] = []
     seen: set[str] = set()
     for team in teams:
         if not team_is_active(team):
             continue
         names = _slot_names(team)
-        slots = (
-            (1, names[0], real_rw_id(team.player1_rw_id), team.player1_cellphone or team.p1_cell, team.player1_email or team.p1_email),
-            (2, names[1], real_rw_id(team.player2_rw_id), team.player2_cellphone or team.p2_cell, team.player2_email or team.p2_email),
+        rw_ids = team_slot_rw_ids(team)
+        phones = (
+            (team.player1_cellphone or team.p1_cell, team.player1_email or team.p1_email),
+            (team.player2_cellphone or team.p2_cell, team.player2_email or team.p2_email),
         )
-        for slot, name, rw_id, phone, email in slots:
-            if is_placeholder_name(name) and rw_id is None:
+        snapshot = snapshot_by_key.get(team.source_team_key or "")
+        snapshot_slots = (snapshot.player1, snapshot.player2) if snapshot is not None else (None, None)
+        for slot, name, rw_id, contact, snapshot_player in (
+            (1, names[0], rw_ids[0], phones[0], snapshot_slots[0]),
+            (2, names[1], rw_ids[1], phones[1], snapshot_slots[1]),
+        ):
+            if snapshot_player is not None:
+                rw_id = real_rw_id(snapshot_player.rw_id) or rw_id
+                if (snapshot_player.name or "").strip() and not is_placeholder_name(snapshot_player.name):
+                    name = snapshot_player.name.strip()
+            if rw_id is None and is_placeholder_name(name):
                 continue
             if is_placeholder_name(name):
                 continue
@@ -127,13 +185,31 @@ def eligible_players(session: Session, tournament_id: int) -> list[EligiblePlaye
                     identity=identity,
                     rw_id=rw_id,
                     name=name,
-                    phone=(phone or "").strip() or None,
-                    email=(email or "").strip() or None,
+                    phone=(contact[0] or "").strip() or None,
+                    email=(contact[1] or "").strip() or None,
                     team_key=team.source_team_key,
                     lineup_slot=slot,
                 )
             )
     return players
+
+
+def placeholder_team_labels(session: Session, tournament_id: int) -> list[str]:
+    """Teams that still show a TBD partner and do not have a real id for that slot."""
+    teams = session.exec(
+        select(Team).join(Event, Event.id == Team.event_id).where(Event.tournament_id == tournament_id)
+    ).all()
+    labels: list[str] = []
+    for team in teams:
+        if not team_is_active(team):
+            continue
+        names = _slot_names(team)
+        rw_ids = team_slot_rw_ids(team)
+        if any(is_placeholder_name(name) and name.strip() and rw_id is None for name, rw_id in zip(names, rw_ids)):
+            label = team.display_name or team.name or "TBD"
+            if label not in labels:
+                labels.append(label)
+    return labels
 
 
 def _color_hint(hints: dict[str, str], rw_id: Optional[str]) -> str:
@@ -349,13 +425,17 @@ def roster_verification_summary(session: Session, tournament_id: int) -> dict[st
     active_teams = [team for team in teams if team_is_active(team)]
     eligible = eligible_players(session, tournament_id)
     eligible_rw_ids = {player.rw_id for player in eligible if player.rw_id}
-    missing = [name for rw_id, name in snapshot_players if rw_id not in eligible_rw_ids]
-    for team in active_teams:
-        for name in _slot_names(team):
-            if name.strip() and is_placeholder_name(name):
-                label = team.display_name or team.name or name
-                if label not in missing:
-                    missing.append(label)
+    eligible_names = {normalize_person_name(player.name) for player in eligible}
+    missing = []
+    for rw_id, name in snapshot_players:
+        if rw_id in eligible_rw_ids:
+            continue
+        if normalize_person_name(name) in eligible_names:
+            continue
+        missing.append(name)
+    for label in placeholder_team_labels(session, tournament_id):
+        if label not in missing:
+            missing.append(label)
     active_rows = reconcile_towel_roster(session, tournament_id).active_rows
     assigned = sum(1 for row in active_rows if towel_color_assigned(row.towel_color))
     unassigned = len(active_rows) - assigned

@@ -2107,6 +2107,113 @@ def test_refresh_replaces_tbd_partner_and_keeps_the_remaining_towel(client: Test
     assert {row.id for row in again.active_rows} == {row.id for row in first.active_rows}
 
 
+def test_same_first_name_stays_two_players_when_the_team_key_has_both_ids(session: Session):
+    from app.services.towel_roster import eligible_players, roster_verification_summary
+
+    tournament = Tournament(
+        name="First names",
+        location="Test",
+        timezone="America/New_York",
+        start_date=date(2026, 8, 23),
+        end_date=date(2026, 8, 23),
+    )
+    session.add(tournament)
+    session.commit()
+    session.refresh(tournament)
+    event = Event(tournament_id=tournament.id, category="womens", name="Women's A", team_count=2, draw_status="final")
+    session.add(event)
+    session.commit()
+    session.refresh(event)
+    session.add(
+        Team(
+            event_id=event.id,
+            name="Heather Borreca / Jill Kuzia",
+            display_name="Heather / Jill",
+            source_team_key="10623/10624",
+        )
+    )
+    session.add(
+        Team(
+            event_id=event.id,
+            name="Heather Evetts / Amy Moore",
+            display_name="Heather / Amy",
+            source_team_key="10625/10626",
+        )
+    )
+    heather_tbd = Team(
+        event_id=event.id,
+        name="Sanjay Mansukhani / TBD Partner",
+        display_name="Sanjay / TBD",
+        source_team_key="9520/TBD",
+    )
+    session.add(heather_tbd)
+    session.commit()
+
+    players = eligible_players(session, tournament.id)
+    assert {player.rw_id for player in players} == {"10623", "10624", "10625", "10626", "9520"}
+    assert {player.name for player in players} >= {
+        "Heather Borreca",
+        "Jill Kuzia",
+        "Heather Evetts",
+        "Amy Moore",
+        "Sanjay Mansukhani",
+    }
+
+    imported = TournamentImport(
+        tournament_id=tournament.id,
+        source_tournament_id=3599,
+        event_name="First names",
+        event_date="2026-08-23",
+        source_hash="hash",
+        snapshot_json=__import__("json").dumps(
+            [
+                _snapshot_team(
+                    "10623/10624",
+                    _player("10623", "Heather Borreca", 4.0, towel="Blue"),
+                    _player("10624", "Jill Kuzia", 4.0, towel="Red"),
+                    display="Heather / Jill",
+                    full="Heather Borreca / Jill Kuzia",
+                ).to_dict(),
+                _snapshot_team(
+                    "10625/10626",
+                    _player("10625", "Heather Evetts", 4.0, towel="Green"),
+                    _player("10626", "Amy Moore", 4.0, towel="Gold"),
+                    display="Heather / Amy",
+                    full="Heather Evetts / Amy Moore",
+                ).to_dict(),
+                _snapshot_team(
+                    "9520/10963",
+                    _player("9520", "Sanjay Mansukhani", 4.5, towel="Blue"),
+                    _player("10963", "Annie Schwartz", 4.5, towel=None),
+                    display="Sanjay / Annie",
+                    full="Sanjay Mansukhani / Annie Schwartz",
+                ).to_dict(),
+            ]
+        ),
+    )
+    session.add(imported)
+    session.commit()
+    summary = roster_verification_summary(session, tournament.id)
+    assert summary["actualTournamentPlayers"] == 5
+    assert "Heather Borreca" not in summary["missingPlayers"]
+    assert "Heather Evetts" not in summary["missingPlayers"]
+    assert "Annie Schwartz" in summary["missingPlayers"]
+    assert "Sanjay / TBD" in summary["missingPlayers"]
+
+
+def test_stale_tbd_display_is_replaced_by_the_real_partner_names():
+    from app.services.rw_os_roster_projection import _team_display_name
+
+    team = _snapshot_team(
+        "9520/10963",
+        _player("9520", "Sanjay Mansukhani", 4.5),
+        _player("10963", "Annie Schwartz", 4.5),
+        display="Sanjay / TBD",
+        full="Sanjay Mansukhani / TBD Partner",
+    )
+    assert _team_display_name(team, team.full_name or "") == "Sanjay / Annie"
+
+
 def test_towel_roster_adds_colorless_players_once_across_divisions(session: Session):
     from app.services.towel_roster import displayed_towel_color, reconcile_towel_roster
 

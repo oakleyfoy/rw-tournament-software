@@ -172,7 +172,20 @@ def _team_full_name(team: SnapshotTeam) -> str:
     return left or right or team.team_key
 
 
+def _name_has_placeholder(value: Optional[str]) -> bool:
+    return bool(re.search(r"\b(?:tbd|bye|winner|loser|seed|awaiting)\b", value or "", re.IGNORECASE))
+
+
 def _team_display_name(team: SnapshotTeam, full_name: str) -> str:
+    left = _player_name(team.player1, "").split()
+    right = _player_name(team.player2, "").split()
+    from_players = ""
+    if left and right and not _name_has_placeholder(left[0]) and not _name_has_placeholder(right[0]):
+        from_players = f"{left[0]} / {right[0]}"
+    if team.display_name and not _name_has_placeholder(team.display_name):
+        return team.display_name
+    if from_players:
+        return from_players
     if team.display_name:
         return team.display_name
     from app.routes.teams import _make_display_name
@@ -1483,6 +1496,10 @@ def _roster_field_mismatches(snapshot_teams: list[SnapshotTeam], live: list[Team
                 continue
             if _blank_text(current) != incoming_value:
                 fields.append(field_name)
+        if _real_rw_id(snapshot.player1.rw_id) != _real_rw_id(team.player1_rw_id):
+            fields.append("player1RwId")
+        if _real_rw_id(snapshot.player2.rw_id) != _real_rw_id(team.player2_rw_id):
+            fields.append("player2RwId")
         if fields:
             mismatches.append({"teamKey": snapshot.team_key, "fields": fields})
     return mismatches
