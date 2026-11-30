@@ -282,7 +282,9 @@ def test_apply_reconciles_against_a_fresh_snapshot_and_ignores_client_diff(
     colors = {(row.source_team_key, row.lineup_slot): row.towel_color for row in towels if row.source == "rwos-import"}
     assert colors[(replacement.team_key, 1)] == "Purple"
     assert colors[(replacement.team_key, 2)] == "Gold"
-    assert all(row.source_team_key != old.source_team_key for row in towels)
+    historical = [row for row in towels if row.source_team_key == old.source_team_key]
+    assert historical
+    assert all(row.towel_color for row in historical)
     edges = session.exec(select(TeamAvoidEdge).where(TeamAvoidEdge.event_id == ready.event.id)).all()
     assert any(edge.team_id_a == new_team.id or edge.team_id_b == new_team.id for edge in edges)
     assert all(edge.team_id_a != old.id and edge.team_id_b != old.id for edge in edges)

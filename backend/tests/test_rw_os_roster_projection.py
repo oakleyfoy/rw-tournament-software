@@ -757,7 +757,7 @@ def test_operational_refresh_does_not_change_event_membership(client: TestClient
             TemporaryPlayerLookup.lineup_slot == 1,
         )
     ).first()
-    assert towel.towel_color == "Lime"
+    assert towel.towel_color == "Blue"
     assert session.exec(select(Match).where(Match.tournament_id == imported.tournament_id)).all() == []
 
 
@@ -825,7 +825,7 @@ def test_protected_event_allows_operational_contact_and_towel_updates(client: Te
             TemporaryPlayerLookup.lineup_slot == 1,
         )
     ).first()
-    assert towel.towel_color == "Orange"
+    assert towel.towel_color == "Blue"
 
 
 def test_approve_clean_import_creates_no_matches_and_projects_roster(client: TestClient, session: Session):
@@ -1068,8 +1068,7 @@ def test_operational_refresh_updates_identity_without_moving_or_creating_matches
     assert changes["rating"]["after"] == 7.75
     assert changes["player1Cellphone"]["after"] == "2223334444"
     assert changes["player1Email"]["after"] == "short@example.com"
-    assert changes["player1Towel"]["before"] == "Blue"
-    assert changes["player1Towel"]["after"] == "Teal"
+    assert "player1Towel" not in changes
     session.expire_all()
 
     after = _teams_by_key(session, imported.tournament_id)
@@ -1090,7 +1089,7 @@ def test_operational_refresh_updates_identity_without_moving_or_creating_matches
             TemporaryPlayerLookup.lineup_slot == 1,
         )
     ).first()
-    assert towel.towel_color == "Teal"
+    assert towel.towel_color == "Blue"
     matches_after = session.exec(select(Match).where(Match.tournament_id == imported.tournament_id)).all()
     assert len(matches_after) == len(matches_before) == 0
 
@@ -1282,7 +1281,13 @@ def test_refresh_replaces_withdrawn_team_with_torrie_nancy_before_play(client: T
     by_key = {(row.source_team_key, row.lineup_slot): row.towel_color for row in towels if row.source == "rwos-import"}
     assert by_key[(replacement.team_key, 1)] == "Purple"
     assert by_key[(replacement.team_key, 2)] == "Gold"
-    assert all(row.source_team_key != withdrawn.source_team_key for row in towels)
+    historical = [row for row in towels if row.source_team_key == withdrawn.source_team_key]
+    assert historical
+    assert all(row.towel_color for row in historical)
+    from app.services.towel_roster import reconcile_towel_roster
+
+    active_keys = {row.source_team_key for row in reconcile_towel_roster(session, imported.tournament_id).active_rows}
+    assert withdrawn.source_team_key not in active_keys
 
     edges = session.exec(select(TeamAvoidEdge).where(TeamAvoidEdge.event_id == event.id)).all()
     assert all(edge.team_id_a != old.id and edge.team_id_b != old.id for edge in edges)
@@ -1506,7 +1511,7 @@ def test_refresh_does_not_rewrite_started_match_and_reports_conflict(client: Tes
             TemporaryPlayerLookup.lineup_slot == 1,
         )
     ).first()
-    assert towel.towel_color == "Lime"
+    assert towel.towel_color == "Blue"
     old_towels = session.exec(
         select(TemporaryPlayerLookup).where(
             TemporaryPlayerLookup.tournament_id == imported.tournament_id,
@@ -1917,7 +1922,12 @@ def test_refresh_withdrawals_and_replacements_keep_24_team_capacity(client: Test
         )
     ).all()
     assert {team.team_key for team in additions} <= {row.source_team_key for row in towels}
-    assert all(row.source_team_key not in {team.source_team_key for team in withdrawn} for row in towels)
+    withdrawn_keys = {team.source_team_key for team in withdrawn}
+    from app.services.towel_roster import reconcile_towel_roster
+
+    active_rows = reconcile_towel_roster(session, imported.tournament_id).active_rows
+    assert all(row.source_team_key not in withdrawn_keys for row in active_rows)
+    assert any(row.source_team_key in withdrawn_keys and row.towel_color for row in towels)
     edges = session.exec(select(TeamAvoidEdge).where(TeamAvoidEdge.event_id == event.id)).all()
     edge_ids = {edge.team_id_a for edge in edges} | {edge.team_id_b for edge in edges}
     assert new_ids <= edge_ids
@@ -1990,4 +2000,184 @@ def test_approve_replaces_a_copied_roster_with_the_import(client: TestClient, se
         select(TemporaryPlayerLookup).where(TemporaryPlayerLookup.tournament_id == imported.tournament_id)
     ).all()
     assert all(row.source_team_key != "wild-dunes/1" for row in towels)
-    assert {row.source_team_key for row in towels} == {team.team_key for team in _mixed_field(8)}
+    imported_keys = {team.team_key for team in _mixed_field(8)}
+    assert imported_keys <= {row.source_team_key for row in towels}
+
+
+def _snapshot_team(
+    key: str,
+    player1: SnapshotPlayer,
+    player2: SnapshotPlayer,
+    *,
+    display: str,
+    full: str,
+    rating: float = 9.0,
+) -> SnapshotTeam:
+    return SnapshotTeam(
+        team_key=key,
+        draw_kind="womens",
+        draw_label="Women's",
+        player1=player1,
+        player2=player2,
+        team_rating=rating,
+        rating_status="complete",
+        status="Confirmed",
+        bucket="active",
+        display_name=display,
+        full_name=full,
+        level=rating,
+    )
+
+
+def test_refresh_replaces_tbd_partner_and_keeps_the_remaining_towel(client: TestClient, session: Session):
+    sanjay = _player("9520", "Sanjay Mansukhani", 4.5, towel="Blue", cellphone="5559520000", email="sanjay@example.com")
+    tbd = _player("TBD", "TBD Partner", None, towel=None, cellphone=None, email=None)
+    annie = _player("10963", "Annie Schwartz", 4.5, towel=None, cellphone="5551096300", email="annie@example.com")
+    others = _womens_field(3, start_id=2000)
+    original = [
+        _snapshot_team(
+            "9520/TBD",
+            sanjay,
+            tbd,
+            display="Sanjay / TBD",
+            full="Sanjay Mansukhani / TBD Partner",
+        ),
+        *others,
+    ]
+    imported = _import_payload(session, 3599, original)
+    _approve(client, imported.id, {"womens": "4"})
+    session.expire_all()
+    before = _teams_by_key(session, imported.tournament_id)
+    tbd_team = before["9520/TBD"]
+    tbd_id = tbd_team.id
+    sanjay_towel = session.exec(
+        select(TemporaryPlayerLookup).where(
+            TemporaryPlayerLookup.tournament_id == imported.tournament_id,
+            TemporaryPlayerLookup.source_name == "Sanjay Mansukhani",
+        )
+    ).first()
+    assert sanjay_towel is not None
+    assert sanjay_towel.towel_color == "Blue"
+    sanjay_towel.report_url = "https://towels.example/sanjay.png"
+    session.add(sanjay_towel)
+    session.commit()
+
+    replaced = [
+        _snapshot_team(
+            "9520/10963",
+            sanjay,
+            annie,
+            display="Sanjay / Annie",
+            full="Sanjay Mansukhani / Annie Schwartz",
+        ),
+        *others,
+    ]
+    persisted = persist_snapshot(
+        session,
+        _payload(3599, replaced, version="annie"),
+        existing=session.get(TournamentImport, imported.id),
+    )
+    projection = getattr(persisted, "_last_roster_projection", None) or {}
+    assert projection["created"]["teams"] == 0
+    assert projection["reconciled"]["withdrawnTeams"] == 0
+
+    session.expire_all()
+    after = _teams_by_key(session, imported.tournament_id)
+    assert "9520/TBD" not in after
+    assert after["9520/10963"].id == tbd_id
+    assert after["9520/10963"].display_name == "Sanjay / Annie"
+    assert after["9520/10963"].player1_rw_id == "9520"
+    assert after["9520/10963"].player2_rw_id == "10963"
+    assert len([team for team in after.values() if not team.is_defaulted]) == 4
+
+    from app.services.towel_roster import displayed_towel_color, reconcile_towel_roster
+
+    first = reconcile_towel_roster(session, imported.tournament_id)
+    session.commit()
+    by_rw = {row.source_rw_id: row for row in first.active_rows}
+    assert by_rw["9520"].towel_color == "Blue"
+    assert by_rw["9520"].report_url == "https://towels.example/sanjay.png"
+    assert by_rw["9520"].id == sanjay_towel.id
+    assert displayed_towel_color(by_rw["10963"].towel_color) == "Unassigned"
+    assert by_rw["10963"].id != sanjay_towel.id
+
+    again = reconcile_towel_roster(session, imported.tournament_id)
+    session.commit()
+    assert again.created == 0
+    assert {row.id for row in again.active_rows} == {row.id for row in first.active_rows}
+
+
+def test_towel_roster_adds_colorless_players_once_across_divisions(session: Session):
+    from app.services.towel_roster import displayed_towel_color, reconcile_towel_roster
+
+    tournament = Tournament(name="Towels", location="Test", timezone="America/New_York", start_date=date(2026, 8, 23), end_date=date(2026, 8, 23))
+    session.add(tournament)
+    session.commit()
+    session.refresh(tournament)
+    womens = Event(tournament_id=tournament.id, category="womens", name="Women's A", team_count=1, draw_status="final")
+    mixed = Event(tournament_id=tournament.id, category="mixed", name="Mixed A", team_count=1, draw_status="final")
+    session.add(womens)
+    session.add(mixed)
+    session.commit()
+    session.refresh(womens)
+    session.refresh(mixed)
+    session.add(
+        Team(
+            event_id=womens.id,
+            name="Amanda Vandenberg / Andrea Fuquay",
+            display_name="Amanda Vandenberg / Andrea Fuquay",
+            player1_rw_id="10623",
+            player2_rw_id="10622",
+            source_team_key="10623/10622",
+        )
+    )
+    session.add(
+        Team(
+            event_id=mixed.id,
+            name="Amanda Vandenberg / Partner Two",
+            display_name="Amanda Vandenberg / Partner Two",
+            player1_rw_id="10623",
+            player2_rw_id="30001",
+            source_team_key="10623/30001",
+        )
+    )
+    session.commit()
+
+    first = reconcile_towel_roster(session, tournament.id)
+    session.commit()
+    assert first.created == 3
+    by_rw = {row.source_rw_id: row for row in first.active_rows}
+    assert set(by_rw) == {"10623", "10622", "30001"}
+    assert displayed_towel_color(by_rw["10623"].towel_color) == "Unassigned"
+    assert displayed_towel_color(by_rw["10622"].towel_color) == "Unassigned"
+
+    by_rw["10623"].source_name = "Amanda V"
+    by_rw["10623"].towel_color = "Lime"
+    by_rw["10623"].report_url = "https://towels.example/amanda.png"
+    session.add(by_rw["10623"])
+    womens_team = session.exec(select(Team).where(Team.source_team_key == "10623/10622")).one()
+    womens_team.display_name = "Amanda Vandenberg / Andrea Fuquay"
+    womens_team.name = "Amanda Vandenberg / Andrea Fuquay"
+    session.add(womens_team)
+    session.commit()
+
+    renamed = reconcile_towel_roster(session, tournament.id)
+    session.commit()
+    amanda = next(row for row in renamed.active_rows if row.source_rw_id == "10623")
+    assert amanda.id == by_rw["10623"].id
+    assert amanda.source_name == "Amanda Vandenberg"
+    assert amanda.towel_color == "Lime"
+    assert amanda.report_url == "https://towels.example/amanda.png"
+    assert renamed.created == 0
+    assert len(renamed.active_rows) == 3
+
+    womens_team.is_defaulted = True
+    session.add(womens_team)
+    session.commit()
+    after_withdraw = reconcile_towel_roster(session, tournament.id)
+    session.commit()
+    assert {row.source_rw_id for row in after_withdraw.active_rows} == {"10623", "30001"}
+    stored = session.exec(
+        select(TemporaryPlayerLookup).where(TemporaryPlayerLookup.source_rw_id == "10622")
+    ).one()
+    assert stored.towel_color == "" or stored.towel_color is None or stored.towel_color == "Unassigned"

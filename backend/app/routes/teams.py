@@ -123,9 +123,12 @@ class TeamResponse(BaseModel):
 
 
 def _sync_player_contacts_if_enabled(session: Session, tournament_id: int) -> None:
-    """Keep Player/TeamPlayer contacts in sync after team edits."""
+    """Keep Player/TeamPlayer contacts and the towel roster in sync after team edits."""
+    from app.services.towel_roster import reconcile_towel_roster
+
     stats = sync_player_links_for_tournament(session, tournament_id)
-    if player_sync_has_changes(stats):
+    towels = reconcile_towel_roster(session, tournament_id)
+    if player_sync_has_changes(stats) or towels.created or towels.updated:
         session.commit()
 
 
@@ -1439,6 +1442,9 @@ def import_combined_teams(
             )
         )
 
+    from app.services.towel_roster import reconcile_towel_roster
+
+    reconcile_towel_roster(session, tournament_id)
     session.commit()
 
     return CombinedTeamImportResponse(

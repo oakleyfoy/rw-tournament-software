@@ -3631,18 +3631,21 @@ def get_temporary_player_lookups(
     if not tournament:
         raise HTTPException(status_code=404, detail="Tournament not found")
 
-    rows = _lookup_rows_for_current_roster(
-        session.exec(
-            select(TemporaryPlayerLookup)
-            .where(TemporaryPlayerLookup.tournament_id == tournament_id)
-            .order_by(func.lower(TemporaryPlayerLookup.source_name), TemporaryPlayerLookup.id)
-        ).all(),
-        _active_source_team_keys(session, tournament_id),
+    from app.services.towel_roster import displayed_towel_color, reconcile_towel_roster
+
+    roster = reconcile_towel_roster(session, tournament_id)
+    session.commit()
+    rows = sorted(
+        roster.active_rows,
+        key=lambda row: ((row.source_name or "").lower(), row.id or 0),
     )
     matched_names = _compute_lookup_matched_names(session, tournament_id)
+    items = _serialize_lookup_items(rows, matched_names)
+    for item in items:
+        item.towel_color = displayed_towel_color(item.towel_color)
     return TemporaryPlayerLookupListResponse(
         tournament_id=tournament_id,
-        items=_serialize_lookup_items(rows, matched_names),
+        items=items,
     )
 
 

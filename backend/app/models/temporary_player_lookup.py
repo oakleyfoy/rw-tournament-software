@@ -40,6 +40,7 @@ class TemporaryPlayerLookup(SQLModel, table=True):
     source: Optional[str] = Field(default=None, index=True)
     source_team_key: Optional[str] = Field(default=None, index=True)
     lineup_slot: Optional[int] = Field(default=None)
+    source_rw_id: Optional[str] = Field(default=None, index=True)
 
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))

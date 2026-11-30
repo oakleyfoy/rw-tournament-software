@@ -1,0 +1,378 @@
+"""Keep the towel roster aligned with the active team roster.
+
+Teams are the source of truth. A towel row is matched by RW player id when
+that id is known, and a player in more than one division keeps one row.
+Existing colors, report links, and other assignment fields are left in place.
+Players who leave the active roster stay in the table and drop off the list.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Optional
+
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import Session, select
+
+from app.models.event import Event
+from app.models.team import Team
+from app.models.temporary_player_lookup import TemporaryPlayerLookup
+from app.models.tournament_import import TournamentImport
+from app.services.active_roster import team_is_active
+from app.services.canonical_teams import SnapshotTeam
+from app.services.rw_os_import import import_snapshot_teams, parse_teams
+
+UNASSIGNED_TOWEL = "Unassigned"
+ROSTER_LOOKUP_SOURCE = "roster"
+_PLACEHOLDER_RW_IDS = {"", "tbd", "tbd partner"}
+_PLACEHOLDER_NAME = re.compile(r"\b(?:tbd|bye|winner|loser|seed|awaiting)\b", re.IGNORECASE)
+_NAME_SPLIT = re.compile(r"\s*(?:/|&)\s*")
+
+
+@dataclass
+class EligiblePlayer:
+    identity: str
+    rw_id: Optional[str]
+    name: str
+    phone: Optional[str]
+    email: Optional[str]
+    team_key: Optional[str]
+    lineup_slot: int
+
+
+@dataclass
+class TowelReconcileResult:
+    created: int = 0
+    updated: int = 0
+    active_rows: list[TemporaryPlayerLookup] = field(default_factory=list)
+
+
+def real_rw_id(value: Optional[str]) -> Optional[str]:
+    text = (value or "").strip()
+    if not text or text.lower() in _PLACEHOLDER_RW_IDS:
+        return None
+    return text
+
+
+def is_placeholder_name(value: Optional[str]) -> bool:
+    text = " ".join((value or "").split())
+    if not text:
+        return True
+    return _PLACEHOLDER_NAME.search(text) is not None
+
+
+def normalize_person_name(value: Optional[str]) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (value or "").lower()).strip()
+
+
+def displayed_towel_color(value: Optional[str]) -> str:
+    text = (value or "").strip()
+    if not text or text.lower() == UNASSIGNED_TOWEL.lower():
+        return UNASSIGNED_TOWEL
+    return text
+
+
+def towel_color_assigned(value: Optional[str]) -> bool:
+    return displayed_towel_color(value) != UNASSIGNED_TOWEL
+
+
+def _slot_names(team: Team) -> tuple[str, str]:
+    source = (team.display_name or "").strip() or (team.name or "").strip()
+    parts = [part.strip() for part in _NAME_SPLIT.split(source) if part.strip()] if source else []
+    if len(parts) >= 2:
+        return parts[0], parts[1]
+    if len(parts) == 1:
+        return parts[0], ""
+    fallback = f"Team {team.id}"
+    return f"{fallback} Player 1", f"{fallback} Player 2"
+
+
+def _names_compatible(candidate: str, existing: str) -> bool:
+    left = normalize_person_name(candidate).split()
+    right = normalize_person_name(existing).split()
+    if not left or not right or left[0] != right[0]:
+        return False
+    if len(left) >= 2 and len(right) >= 2:
+        return left[-1] == right[-1]
+    return True
+
+
+def eligible_players(session: Session, tournament_id: int) -> list[EligiblePlayer]:
+    teams = session.exec(
+        select(Team).join(Event, Event.id == Team.event_id).where(Event.tournament_id == tournament_id)
+    ).all()
+    players: list[EligiblePlayer] = []
+    seen: set[str] = set()
+    for team in teams:
+        if not team_is_active(team):
+            continue
+        names = _slot_names(team)
+        slots = (
+            (1, names[0], real_rw_id(team.player1_rw_id), team.player1_cellphone or team.p1_cell, team.player1_email or team.p1_email),
+            (2, names[1], real_rw_id(team.player2_rw_id), team.player2_cellphone or team.p2_cell, team.player2_email or team.p2_email),
+        )
+        for slot, name, rw_id, phone, email in slots:
+            if is_placeholder_name(name) and rw_id is None:
+                continue
+            if is_placeholder_name(name):
+                continue
+            identity = f"rw:{rw_id}" if rw_id else f"name:{normalize_person_name(name)}"
+            if not identity or identity in seen or identity == "name:":
+                continue
+            seen.add(identity)
+            players.append(
+                EligiblePlayer(
+                    identity=identity,
+                    rw_id=rw_id,
+                    name=name,
+                    phone=(phone or "").strip() or None,
+                    email=(email or "").strip() or None,
+                    team_key=team.source_team_key,
+                    lineup_slot=slot,
+                )
+            )
+    return players
+
+
+def _color_hint(hints: dict[str, str], rw_id: Optional[str]) -> str:
+    if not rw_id:
+        return ""
+    return (hints.get(rw_id) or "").strip()
+
+
+def color_hints_from_snapshot(teams: list[SnapshotTeam]) -> dict[str, str]:
+    hints: dict[str, str] = {}
+    for team in teams:
+        for player in (team.player1, team.player2):
+            rw_id = real_rw_id(player.rw_id)
+            color = (player.towel_color or "").strip()
+            if rw_id and color and rw_id not in hints:
+                hints[rw_id] = color
+    return hints
+
+
+def _prefer_existing(candidate: TemporaryPlayerLookup, current: Optional[TemporaryPlayerLookup]) -> TemporaryPlayerLookup:
+    if current is None:
+        return candidate
+    if towel_color_assigned(candidate.towel_color) and not towel_color_assigned(current.towel_color):
+        return candidate
+    if towel_color_assigned(current.towel_color) and not towel_color_assigned(candidate.towel_color):
+        return current
+    candidate_stamp = candidate.updated_at or candidate.created_at
+    current_stamp = current.updated_at or current.created_at
+    if candidate_stamp and current_stamp and candidate_stamp > current_stamp:
+        return candidate
+    return current
+
+
+def _claim_row(
+    player: EligiblePlayer,
+    rows: list[TemporaryPlayerLookup],
+    claimed: set[int],
+) -> Optional[TemporaryPlayerLookup]:
+    by_rw: list[TemporaryPlayerLookup] = []
+    by_slot: list[TemporaryPlayerLookup] = []
+    by_name: list[TemporaryPlayerLookup] = []
+    for row in rows:
+        if row.id in claimed:
+            continue
+        if player.rw_id and real_rw_id(row.source_rw_id) == player.rw_id:
+            by_rw.append(row)
+            continue
+        if (
+            player.team_key
+            and row.source_team_key == player.team_key
+            and row.lineup_slot == player.lineup_slot
+            and _names_compatible(player.name, row.source_name or "")
+        ):
+            by_slot.append(row)
+            continue
+        if row.source_rw_id:
+            continue
+        if _names_compatible(player.name, row.source_name or ""):
+            by_name.append(row)
+    chosen: Optional[TemporaryPlayerLookup] = None
+    for bucket in (by_rw, by_slot, by_name):
+        for row in bucket:
+            chosen = _prefer_existing(row, chosen)
+    return chosen
+
+
+def _retarget_row(row: TemporaryPlayerLookup, player: EligiblePlayer, rows: list[TemporaryPlayerLookup]) -> bool:
+    """Keep an eligible player's towel on a key the active roster still recognizes."""
+    if not player.team_key:
+        return False
+    if row.source_team_key == player.team_key and row.lineup_slot == player.lineup_slot:
+        return False
+    conflict = any(
+        other.id != row.id
+        and (other.source or None) == (row.source or None)
+        and other.source_team_key == player.team_key
+        and other.lineup_slot == player.lineup_slot
+        for other in rows
+    )
+    if conflict:
+        return False
+    row.source_team_key = player.team_key
+    row.lineup_slot = player.lineup_slot
+    row.updated_at = datetime.now(timezone.utc)
+    return True
+
+
+def _preferred_name(current: str, incoming: str) -> str:
+    if current and _names_compatible(incoming, current) and len(current.split()) > len(incoming.split()):
+        return current
+    return incoming or current
+
+
+def _apply_identity(row: TemporaryPlayerLookup, player: EligiblePlayer) -> bool:
+    changed = False
+    name = _preferred_name(row.source_name or "", player.name)
+    if row.source_name != name:
+        row.source_name = name
+        row.normalized_name = normalize_person_name(name)
+        changed = True
+    if player.rw_id and row.source_rw_id != player.rw_id:
+        row.source_rw_id = player.rw_id
+        changed = True
+    if player.phone and row.source_phone != player.phone:
+        row.source_phone = player.phone
+        row.normalized_phone = player.phone
+        changed = True
+    if player.email and (row.source_email or "").lower() != player.email.lower():
+        row.source_email = player.email
+        row.normalized_email = player.email.lower()
+        changed = True
+    if changed:
+        row.updated_at = datetime.now(timezone.utc)
+    return changed
+
+
+def reconcile_towel_roster(
+    session: Session,
+    tournament_id: int,
+    *,
+    color_hints: Optional[dict[str, str]] = None,
+) -> TowelReconcileResult:
+    hints = color_hints or {}
+    players = eligible_players(session, tournament_id)
+    rows = session.exec(
+        select(TemporaryPlayerLookup).where(TemporaryPlayerLookup.tournament_id == tournament_id)
+    ).all()
+    result = TowelReconcileResult()
+    claimed: set[int] = set()
+    for player in sorted(players, key=lambda item: (item.rw_id is None, item.identity)):
+        existing = _claim_row(player, rows, claimed)
+        if existing is not None and existing.id is not None:
+            if _retarget_row(existing, player, rows) or _apply_identity(existing, player):
+                session.add(existing)
+                result.updated += 1
+            claimed.add(existing.id)
+            result.active_rows.append(existing)
+            continue
+        color = _color_hint(hints, player.rw_id)
+        created = TemporaryPlayerLookup(
+            tournament_id=tournament_id,
+            source_name=player.name,
+            normalized_name=normalize_person_name(player.name),
+            source_phone=player.phone,
+            source_email=player.email,
+            normalized_email=(player.email or "").lower() or None,
+            towel_color=color,
+            source=ROSTER_LOOKUP_SOURCE,
+            source_team_key=player.team_key,
+            lineup_slot=player.lineup_slot,
+            source_rw_id=player.rw_id,
+        )
+        try:
+            with session.begin_nested():
+                session.add(created)
+                session.flush()
+        except IntegrityError:
+            existing_rw = None
+            if player.rw_id:
+                existing_rw = session.exec(
+                    select(TemporaryPlayerLookup).where(
+                        TemporaryPlayerLookup.tournament_id == tournament_id,
+                        TemporaryPlayerLookup.source_rw_id == player.rw_id,
+                    )
+                ).first()
+            if existing_rw is not None and existing_rw.id is not None:
+                if _retarget_row(existing_rw, player, rows) or _apply_identity(existing_rw, player):
+                    session.add(existing_rw)
+                    result.updated += 1
+                claimed.add(existing_rw.id)
+                result.active_rows.append(existing_rw)
+                continue
+            created.source_team_key = None
+            created.lineup_slot = None
+            session.add(created)
+            session.flush()
+        result.created += 1
+        if created.id is not None:
+            claimed.add(created.id)
+        rows.append(created)
+        result.active_rows.append(created)
+    return result
+
+
+def _snapshot_players(import_row: Optional[TournamentImport]) -> list[tuple[str, str]]:
+    if import_row is None:
+        return []
+    players: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for team in parse_teams(import_snapshot_teams(import_row)):
+        for player in (team.player1, team.player2):
+            rw_id = real_rw_id(player.rw_id)
+            name = (player.name or "").strip()
+            if rw_id is None or is_placeholder_name(name):
+                continue
+            if rw_id in seen:
+                continue
+            seen.add(rw_id)
+            players.append((rw_id, name))
+    return players
+
+
+def roster_verification_summary(session: Session, tournament_id: int) -> dict[str, object]:
+    """Counts for Check for RW-OS Changes. Never claims the roster matches while a player is missing."""
+    from app.services.rw_os_import import get_latest_import_for_tournament
+
+    import_row = get_latest_import_for_tournament(session, tournament_id)
+    snapshot_players = _snapshot_players(import_row)
+    snapshot_teams = parse_teams(import_snapshot_teams(import_row)) if import_row is not None else []
+    teams = session.exec(
+        select(Team).join(Event, Event.id == Team.event_id).where(Event.tournament_id == tournament_id)
+    ).all()
+    active_teams = [team for team in teams if team_is_active(team)]
+    eligible = eligible_players(session, tournament_id)
+    eligible_rw_ids = {player.rw_id for player in eligible if player.rw_id}
+    missing = [name for rw_id, name in snapshot_players if rw_id not in eligible_rw_ids]
+    for team in active_teams:
+        for name in _slot_names(team):
+            if name.strip() and is_placeholder_name(name):
+                label = team.display_name or team.name or name
+                if label not in missing:
+                    missing.append(label)
+    active_rows = reconcile_towel_roster(session, tournament_id).active_rows
+    assigned = sum(1 for row in active_rows if towel_color_assigned(row.towel_color))
+    unassigned = len(active_rows) - assigned
+    synchronized = (
+        not missing
+        and len(snapshot_teams) == len(active_teams)
+        and len(active_rows) == len(eligible)
+        and (not snapshot_players or len(snapshot_players) == len(eligible))
+    )
+    return {
+        "synchronized": synchronized,
+        "rwOsTeamCount": len(snapshot_teams),
+        "tournamentTeamCount": len(active_teams),
+        "expectedEligiblePlayers": len(snapshot_players) or len(eligible),
+        "actualTournamentPlayers": len(eligible),
+        "towelRosterCount": len(active_rows),
+        "assignedTowelColors": assigned,
+        "unassignedTowelColors": unassigned,
+        "missingPlayers": missing,
+    }

@@ -1168,8 +1168,15 @@ def _towel_lookup_identity(lookup: TemporaryPlayerLookup) -> Optional[Tuple[str,
 def _dedupe_towel_lookups_for_copy(lookups: List[TemporaryPlayerLookup]) -> List[TemporaryPlayerLookup]:
     """Keep one row per RW-OS towel identity so duplicate does not hit the unique index."""
     chosen: Dict[Tuple[str, str, int], TemporaryPlayerLookup] = {}
+    by_rw_id: Dict[str, TemporaryPlayerLookup] = {}
     passthrough: List[TemporaryPlayerLookup] = []
     for lookup in lookups:
+        rw_id = (lookup.source_rw_id or "").strip()
+        if rw_id:
+            existing_rw = by_rw_id.get(rw_id)
+            if existing_rw is None or _towel_lookup_is_newer(lookup, existing_rw):
+                by_rw_id[rw_id] = lookup
+            continue
         identity = _towel_lookup_identity(lookup)
         if identity is None:
             passthrough.append(lookup)
@@ -1177,7 +1184,7 @@ def _dedupe_towel_lookups_for_copy(lookups: List[TemporaryPlayerLookup]) -> List
         existing = chosen.get(identity)
         if existing is None or _towel_lookup_is_newer(lookup, existing):
             chosen[identity] = lookup
-    return passthrough + list(chosen.values())
+    return passthrough + list(chosen.values()) + list(by_rw_id.values())
 
 
 def _towel_lookup_stamp(lookup: TemporaryPlayerLookup) -> Tuple[datetime, int]:
@@ -1193,7 +1200,11 @@ def _towel_lookup_is_newer(candidate: TemporaryPlayerLookup, existing: Temporary
 
 def _is_towel_lookup_identity_conflict(exc: IntegrityError) -> bool:
     message = str(exc).lower()
-    return "temporary_player_lookup" in message and "source_team_key" in message and "lineup_slot" in message
+    if "temporary_player_lookup" not in message:
+        return False
+    if "source_rw_id" in message:
+        return True
+    return "source_team_key" in message and "lineup_slot" in message
 
 
 def _checkin_stamp(row) -> Tuple[datetime, int]:
@@ -1535,6 +1546,8 @@ def duplicate_tournament(tournament_id: int, session: Session = Depends(get_sess
                     is_defaulted=team.is_defaulted,
                     notes=team.notes,
                     source_team_key=candidate_source_key,
+                    player1_rw_id=team.player1_rw_id,
+                    player2_rw_id=team.player2_rw_id,
                     created_at=team.created_at,
                 )
                 try:
@@ -1668,6 +1681,7 @@ def duplicate_tournament(tournament_id: int, session: Session = Depends(get_sess
                             source=lookup.source,
                             source_team_key=lookup.source_team_key,
                             lineup_slot=lookup.lineup_slot,
+                            source_rw_id=lookup.source_rw_id,
                             created_at=lookup.created_at,
                             updated_at=lookup.updated_at,
                         )

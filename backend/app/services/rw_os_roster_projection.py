@@ -237,6 +237,113 @@ def _source_key_aliases(source_team_key: str) -> set[str]:
     return aliases
 
 
+def _real_rw_id(value: Optional[str]) -> Optional[str]:
+    text = (value or "").strip()
+    if not text or text.lower() in {"tbd", "tbd partner"}:
+        return None
+    return text
+
+
+def _rw_ids_from_key(source_team_key: Optional[str]) -> set[str]:
+    key = (source_team_key or "").strip()
+    left, separator, right = key.partition("/")
+    if not separator:
+        return set()
+    return {item for item in (_real_rw_id(left), _real_rw_id(right)) if item}
+
+
+def _key_has_placeholder(source_team_key: Optional[str]) -> bool:
+    key = (source_team_key or "").strip()
+    left, separator, right = key.partition("/")
+    if not separator:
+        return False
+    return _real_rw_id(left) is None or _real_rw_id(right) is None
+
+
+def _live_player_rw_ids(team: Team) -> set[str]:
+    stored = {_real_rw_id(team.player1_rw_id), _real_rw_id(team.player2_rw_id)}
+    stored.discard(None)
+    if stored:
+        return {item for item in stored if item}
+    return _rw_ids_from_key(team.source_team_key)
+
+
+def _snapshot_player_rw_ids(team: SnapshotTeam) -> set[str]:
+    stored = {_real_rw_id(team.player1.rw_id), _real_rw_id(team.player2.rw_id)}
+    stored.discard(None)
+    if stored:
+        return {item for item in stored if item}
+    return _rw_ids_from_key(team.team_key)
+
+
+def _assign_player_rw_ids(team: Team, snapshot_team: SnapshotTeam) -> None:
+    team.player1_rw_id = _real_rw_id(snapshot_team.player1.rw_id)
+    team.player2_rw_id = _real_rw_id(snapshot_team.player2.rw_id)
+
+
+def _rebind_partner_replacements(
+    session: Session,
+    tournament_id: int,
+    snapshot_teams: list[SnapshotTeam],
+    result: RosterProjectionResult,
+) -> None:
+    """Point an existing team at its replacement partners before absent teams are withdrawn.
+
+    A TBD or replaced partner changes the team key. The same team row keeps its draw
+    slot, and the remaining player's towel stays on that player's own record.
+    """
+    live_teams = session.exec(
+        select(Team).join(Event).where(Event.tournament_id == tournament_id, Team.source_team_key.is_not(None))
+    ).all()
+    snapshot_keys: set[str] = set()
+    for team in snapshot_teams:
+        snapshot_keys.update(_source_key_aliases(team.team_key))
+    unmatched = [
+        team
+        for team in live_teams
+        if team.source_team_key and team_is_active(team) and team.source_team_key not in snapshot_keys
+    ]
+    claims: list[tuple[SnapshotTeam, Team]] = []
+    for snapshot in snapshot_teams:
+        if snapshot.team_key in snapshot_keys and _find_projected_team(session, tournament_id, snapshot.team_key):
+            continue
+        incoming = _snapshot_player_rw_ids(snapshot)
+        if len(incoming) < 2:
+            continue
+        for team in unmatched:
+            existing = _live_player_rw_ids(team)
+            shared = incoming & existing
+            if len(shared) != 1:
+                continue
+            replaced = bool(existing - incoming) or _key_has_placeholder(team.source_team_key)
+            if replaced:
+                claims.append((snapshot, team))
+    snapshot_claims: dict[str, int] = {}
+    live_claims: dict[int, int] = {}
+    for snapshot, team in claims:
+        snapshot_claims[snapshot.team_key] = snapshot_claims.get(snapshot.team_key, 0) + 1
+        if team.id is not None:
+            live_claims[team.id] = live_claims.get(team.id, 0) + 1
+    for snapshot, team in claims:
+        if snapshot_claims.get(snapshot.team_key) != 1 or team.id is None or live_claims.get(team.id) != 1:
+            continue
+        before = team.source_team_key
+        team.source_team_key = snapshot.team_key
+        _assign_player_rw_ids(team, snapshot)
+        session.add(team)
+        _record_field_change(
+            result,
+            team_key=snapshot.team_key,
+            team_label=_team_label(team),
+            field="partner",
+            label="Partner",
+            before=before,
+            after=snapshot.team_key,
+        )
+    if claims:
+        session.flush()
+
+
 def _find_projected_team(session: Session, tournament_id: int, source_team_key: str) -> Optional[Team]:
     aliases = _source_key_aliases(source_team_key)
     if not aliases:
@@ -396,15 +503,25 @@ def _upsert_rwos_towel_row(
     from app.routes.desk import _normalize_lookup_email, _normalize_lookup_name, _normalize_lookup_phone
 
     incoming_color = (player.towel_color or "").strip() or None
-    existing = session.exec(
-        select(TemporaryPlayerLookup).where(
-            TemporaryPlayerLookup.tournament_id == tournament_id,
-            TemporaryPlayerLookup.source == RWOS_LOOKUP_SOURCE,
-            TemporaryPlayerLookup.source_team_key == team_key,
-            TemporaryPlayerLookup.lineup_slot == slot,
-        )
-    ).first()
-    if not incoming_color:
+    rw_id = _real_rw_id(player.rw_id)
+    existing = None
+    if rw_id:
+        existing = session.exec(
+            select(TemporaryPlayerLookup).where(
+                TemporaryPlayerLookup.tournament_id == tournament_id,
+                TemporaryPlayerLookup.source_rw_id == rw_id,
+            )
+        ).first()
+    if existing is None:
+        existing = session.exec(
+            select(TemporaryPlayerLookup).where(
+                TemporaryPlayerLookup.tournament_id == tournament_id,
+                TemporaryPlayerLookup.source == RWOS_LOOKUP_SOURCE,
+                TemporaryPlayerLookup.source_team_key == team_key,
+                TemporaryPlayerLookup.lineup_slot == slot,
+            )
+        ).first()
+    if not incoming_color and existing is None:
         return
     source_name = _player_name(player, f"Player {slot}")
     fields = {
@@ -414,14 +531,22 @@ def _upsert_rwos_towel_row(
         "normalized_phone": _normalize_lookup_phone(player.cellphone),
         "source_email": player.email,
         "normalized_email": _normalize_lookup_email(player.email),
-        "towel_color": incoming_color,
+        "source_rw_id": rw_id,
+        "source_team_key": team_key,
+        "lineup_slot": slot,
         "updated_at": datetime.now(timezone.utc),
     }
+    from app.services.towel_roster import towel_color_assigned
+
+    if existing and towel_color_assigned(existing.towel_color):
+        fields["towel_color"] = existing.towel_color
+    elif incoming_color:
+        fields["towel_color"] = incoming_color
     if existing:
         before_color = existing.towel_color
         changed = False
         for name, value in fields.items():
-            if name == "updated_at":
+            if name == "updated_at" or value is None:
                 continue
             if getattr(existing, name) != value:
                 setattr(existing, name, value)
@@ -430,7 +555,7 @@ def _upsert_rwos_towel_row(
             return
         existing.updated_at = fields["updated_at"]
         session.add(existing)
-        if before_color != incoming_color:
+        if before_color != existing.towel_color:
             result.updated_towel_rows += 1
             _record_field_change(
                 result,
@@ -471,6 +596,7 @@ def _upsert_rwos_towel_row(
             source=RWOS_LOOKUP_SOURCE,
             source_team_key=team_key,
             lineup_slot=slot,
+            source_rw_id=rw_id,
         )
     )
     result.created_towel_rows += 1
@@ -599,7 +725,7 @@ def _drop_orphan_copied_towel_rows(session: Session, tournament_id: int, snapsho
         select(Team).join(Event).where(Event.tournament_id == tournament_id)
     ).all()
     keep = set(snapshot_keys)
-    keep.update(team.source_team_key for team in live if team.source_team_key and team_is_active(team))
+    keep.update(team.source_team_key for team in live if team.source_team_key)
     rows = session.exec(
         select(TemporaryPlayerLookup).where(
             TemporaryPlayerLookup.tournament_id == tournament_id,
@@ -812,7 +938,6 @@ def _withdraw_absent_source_teams(
         team.seed = None
         session.add(team)
         _delete_team_avoid_edges(session, team.event_id, team.id)
-        _delete_rwos_towel_rows(session, import_row.tournament_id, key)
         result.withdrawn_teams += 1
 
     if vacated or blocked:
@@ -843,6 +968,8 @@ def _create_source_team(
         avoid_group=snapshot_team.avoid_group,
         display_name=display_name,
         source_team_key=snapshot_team.team_key,
+        player1_rw_id=_real_rw_id(snapshot_team.player1.rw_id),
+        player2_rw_id=_real_rw_id(snapshot_team.player2.rw_id),
         is_defaulted=False,
     )
     apply_team_contact_fields(
@@ -1680,8 +1807,10 @@ def project_approved_roster(
     touched_teams: list[Team] = []
     placement_candidates: list[Team] = []
     wkw_assignments: dict[int, list[tuple[int, Optional[str]]]] = {}
-    active_keys = {team.team_key for team in teams}
-    _drop_orphan_copied_towel_rows(session, import_row.tournament_id, active_keys)
+    active_keys: set[str] = set()
+    for team in teams:
+        active_keys.update(_source_key_aliases(team.team_key))
+    _rebind_partner_replacements(session, import_row.tournament_id, teams, result)
     vacated_slots, blocked_withdrawals = _withdraw_absent_source_teams(session, import_row, active_keys, result)
     copied_roster_event_ids = _replace_copied_roster(session, plans, events, result)
 
@@ -1931,6 +2060,15 @@ def project_approved_roster(
 
     sync_players_from_team_slots_if_enabled(session, import_row.tournament_id, touched_teams)
     apply_registration_sms_consent(session, import_row.tournament_id, teams)
+    from app.services.towel_roster import color_hints_from_snapshot, reconcile_towel_roster
+
+    towel_reconcile = reconcile_towel_roster(
+        session,
+        import_row.tournament_id,
+        color_hints=color_hints_from_snapshot(teams),
+    )
+    result.created_towel_rows += towel_reconcile.created
+    _drop_orphan_copied_towel_rows(session, import_row.tournament_id, active_keys)
     if operational_only:
         session.flush()
         _record_draw_reconciliation_failure(session, import_row, plans, teams, result, failed_event_ids)
@@ -1958,6 +2096,12 @@ def _apply_operational_team_updates(
     identity_changed = False
     if team.source_team_key != snapshot_team.team_key:
         team.source_team_key = snapshot_team.team_key
+        identity_changed = True
+    next_player1 = _real_rw_id(snapshot_team.player1.rw_id)
+    next_player2 = _real_rw_id(snapshot_team.player2.rw_id)
+    if team.player1_rw_id != next_player1 or team.player2_rw_id != next_player2:
+        team.player1_rw_id = next_player1
+        team.player2_rw_id = next_player2
         identity_changed = True
     if team.is_defaulted:
         _record_field_change(

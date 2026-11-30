@@ -38,6 +38,8 @@ class Team(SQLModel, table=True):
     is_defaulted: bool = Field(default=False)
     notes: Optional[str] = Field(default=None)
     source_team_key: Optional[str] = Field(default=None, index=True)
+    player1_rw_id: Optional[str] = Field(default=None, index=True)
+    player2_rw_id: Optional[str] = Field(default=None, index=True)
 
     # Relationships
     event: "Event" = Relationship(back_populates="teams")

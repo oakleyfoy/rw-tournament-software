@@ -672,12 +672,17 @@ def refresh_import(
         session.add(import_row)
         session.commit()
         session.refresh(import_row)
+    from app.services.towel_roster import roster_verification_summary
+
+    roster_summary = roster_verification_summary(session, import_row.tournament_id)
+    session.commit()
     return {
         "diff": diff,
         "applied": reconcile,
         "current": current if not reconcile else None,
         "import": serialize_import(import_row),
         "rosterProjection": roster_projection,
+        "rosterSummary": roster_summary,
     }
 
 

@@ -59,10 +59,23 @@ function sourceRosterUnchanged(diff: RefreshDiff | undefined): boolean {
   )
 }
 
+type RosterSummary = {
+  synchronized?: boolean
+  rwOsTeamCount?: number
+  tournamentTeamCount?: number
+  expectedEligiblePlayers?: number
+  actualTournamentPlayers?: number
+  towelRosterCount?: number
+  assignedTowelColors?: number
+  unassignedTowelColors?: number
+  missingPlayers?: string[]
+}
+
 type RefreshResult = {
   diff: RefreshDiff
   applied: boolean
   rosterProjection?: RwOsImportResponse['rosterProjection']
+  rosterSummary?: RosterSummary
 }
 
 type Notice = { code?: string; message?: string }
@@ -108,6 +121,21 @@ export function staffAttentionItems(result: RefreshResult | null): Notice[] {
 
 function countLine(count: number, singular: string, plural: string): string {
   return `${count} ${count === 1 ? singular : plural}`
+}
+
+export function rosterSummaryLines(summary: RosterSummary | undefined): string[] {
+  if (!summary) return []
+  const missing = summary.missingPlayers || []
+  return [
+    `RW-OS teams: ${summary.rwOsTeamCount ?? 0}`,
+    `Tournament teams: ${summary.tournamentTeamCount ?? 0}`,
+    `Expected eligible players: ${summary.expectedEligiblePlayers ?? 0}`,
+    `Tournament players: ${summary.actualTournamentPlayers ?? 0}`,
+    `Towel roster: ${summary.towelRosterCount ?? 0}`,
+    `Towel colors assigned: ${summary.assignedTowelColors ?? 0}`,
+    `Towel colors unassigned: ${summary.unassignedTowelColors ?? 0}`,
+    missing.length ? `Missing or unmatched: ${missing.join(', ')}` : 'Missing or unmatched: none',
+  ]
 }
 
 export function appliedSummaryLines(result: RefreshResult | null): string[] {
@@ -445,10 +473,29 @@ export function DeskRwOsRefresh({
           <div style={{ background: '#fff', color: '#222', borderRadius: 8, maxWidth: 640, width: '100%', maxHeight: '80vh', overflow: 'auto', padding: 20 }}>
             {phase === 'checking' && <p>Checking RW-OS…</p>}
             {error && <p style={{ color: '#b71c1c' }}>{error}</p>}
-            {phase === 'preview' && current && (
+            {phase === 'preview' && current && preview?.rosterSummary?.synchronized === false && (
+              <>
+                <h2 style={{ marginTop: 0 }}>Roster Discrepancies Remain</h2>
+                <p>No new RW-OS download changes were found. The tournament roster still does not match.</p>
+                <ul>
+                  {rosterSummaryLines(preview.rosterSummary).map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+                <button type="button" onClick={close}>Close</button>
+              </>
+            )}
+            {phase === 'preview' && current && preview?.rosterSummary?.synchronized !== false && (
               <>
                 <h2 style={{ marginTop: 0 }}>RW-OS Roster Is Current</h2>
                 <p>No player or team changes were found.</p>
+                {preview?.rosterSummary && (
+                  <ul>
+                    {rosterSummaryLines(preview.rosterSummary).map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                )}
                 <button type="button" onClick={close}>Close</button>
               </>
             )}
@@ -471,6 +518,8 @@ export function DeskRwOsRefresh({
                 <h2 style={{ marginTop: 0 }}>
                   {reconciliationIncomplete(applied)
                     ? 'RW-OS Roster Was Not Reconciled'
+                    : applied.rosterSummary?.synchronized === false
+                      ? 'Roster Discrepancies Remain'
                     : sourceRosterUnchanged(applied.diff) && applied.diff.operationalDrift?.reconciliationNeeded
                       ? 'RW-OS Roster Reconciled'
                       : 'RW-OS Changes Applied'}
@@ -485,6 +534,9 @@ export function DeskRwOsRefresh({
                 )}
                 <ul>
                   {appliedSummaryLines(applied).map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                  {rosterSummaryLines(applied.rosterSummary).map((line) => (
                     <li key={line}>{line}</li>
                   ))}
                 </ul>

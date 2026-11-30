@@ -54,6 +54,8 @@ REQUIRED_TEAM_COLUMNS: List[Tuple[str, str, str]] = [
     ("p2_cell", "TEXT", "TEXT"),
     ("p2_email", "TEXT", "TEXT"),
     ("source_team_key", "TEXT", "TEXT"),
+    ("player1_rw_id", "TEXT", "TEXT"),
+    ("player2_rw_id", "TEXT", "TEXT"),
 ]
 
 # Columns we must ensure exist in the "sms_log" table.
@@ -109,6 +111,7 @@ REQUIRED_TEMPORARY_PLAYER_LOOKUP_COLUMNS: List[Tuple[str, str, str]] = [
     ("source", "TEXT", "TEXT"),
     ("source_team_key", "TEXT", "TEXT"),
     ("lineup_slot", "INTEGER", "INTEGER"),
+    ("source_rw_id", "TEXT", "TEXT"),
     ("created_at", "TIMESTAMP", "TIMESTAMP"),
     ("updated_at", "TIMESTAMP", "TIMESTAMP"),
 ]
@@ -579,6 +582,7 @@ def ensure_temporary_player_lookup_columns(engine: Engine) -> None:
                         continue
                     conn.execute(text(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {name} {pg_type};"))
         _ensure_rwos_lookup_source_identity_unique(engine)
+        _ensure_towel_source_rw_id_unique(engine)
     except Exception as e:
         import logging
 
@@ -606,6 +610,17 @@ def _ensure_rwos_lookup_source_identity_unique(engine: Engine) -> None:
                 "WHERE source IS NOT NULL"
             )
         )
+
+
+def _ensure_towel_source_rw_id_unique(engine: Engine) -> None:
+    """One towel row per RW player id. Rows without an id stay unconstrained."""
+    statement = (
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_towel_source_rw_id "
+        "ON temporary_player_lookup (tournament_id, source_rw_id) "
+        "WHERE source_rw_id IS NOT NULL"
+    )
+    with engine.begin() as conn:
+        conn.execute(text(statement))
 
 
 def ensure_sms_phone_list_columns(engine: Engine) -> None:
