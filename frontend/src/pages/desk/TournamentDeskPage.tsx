@@ -8972,16 +8972,11 @@ export default function TournamentDeskPage() {
       'court_sheet',
       'checkin',
       'towels',
-      'schedule',
       'draws',
-      'impact',
       'pools',
-      'bulk',
       'grid',
-      'weather',
       'teams',
       'sms',
-      'text_list',
     ] as const),
     []
   )
