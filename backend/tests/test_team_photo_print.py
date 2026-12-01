@@ -338,13 +338,15 @@ def test_default_watermark_uses_the_rw_emblem():
     assert (width, height, low) == (1200, 1800, False)
     with Image.open(io.BytesIO(rendered)) as image:
         margin = int(min(image.size) * 0.04)
-        red = 0
-        for y in range(margin, margin + 160):
-            for x in range(width // 2 - 180, width // 2 + 180, 3):
+        emblem = 0
+        for y in range(margin, margin + 220):
+            for x in range(width // 2 - 220, width // 2 + 220, 3):
                 pixel = image.getpixel((x, y))
-                if pixel[0] > 120 and pixel[0] > pixel[1] + 40 and pixel[0] > pixel[2] + 40:
-                    red += 1
-        assert red > 40
+                white = pixel[0] > 180 and pixel[1] > 180 and pixel[2] > 180
+                ball = pixel[1] > 80 and pixel[1] > pixel[0] and pixel[1] > pixel[2] + 20
+                if white or ball:
+                    emblem += 1
+        assert emblem > 40
 
 
 def test_logo_scale_changes_the_printed_emblem_size():
@@ -364,7 +366,9 @@ def test_logo_scale_changes_the_printed_emblem_size():
             for y in range(0, height, 2):
                 for x in range(width // 2 - 280, width // 2 + 280, 4):
                     pixel = image.getpixel((x, y))
-                    if pixel[0] > 120 and pixel[0] > pixel[1] + 40 and pixel[0] > pixel[2] + 40:
+                    white = pixel[0] > 180 and pixel[1] > 180 and pixel[2] > 180
+                    ball = pixel[1] > 80 and pixel[1] > pixel[0] and pixel[1] > pixel[2] + 20
+                    if white or ball:
                         top = y if top is None else top
                         bottom = y
                         break

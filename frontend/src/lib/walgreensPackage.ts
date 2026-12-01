@@ -97,19 +97,6 @@ function loadBrandLogo(): Promise<HTMLImageElement> {
   return brandLogo
 }
 
-function coloredLogo(logo: HTMLImageElement, color: string, width: number, height: number): HTMLCanvasElement {
-  const canvas = document.createElement('canvas')
-  canvas.width = Math.max(1, Math.round(width))
-  canvas.height = Math.max(1, Math.round(height))
-  const context = canvas.getContext('2d')
-  if (!context) return canvas
-  context.drawImage(logo, 0, 0, canvas.width, canvas.height)
-  context.globalCompositeOperation = 'source-in'
-  context.fillStyle = color
-  context.fillRect(0, 0, canvas.width, canvas.height)
-  return canvas
-}
-
 export async function renderWalgreensPhoto(
   image: HTMLImageElement,
   settings: WatermarkSettings,
@@ -153,7 +140,7 @@ function drawWatermark(
     ? 0
     : custom && custom.naturalWidth
       ? logoWidth * (custom.naturalHeight / custom.naturalWidth)
-      : logoWidth * (547 / 1011)
+      : logoWidth * (492 / 984)
   const textWidth = text ? wordingPixelWidth(WALGREENS_PRINT_WIDTH, settings.size_percent) : 0
   const weight = settings.font_style === 'bold' ? 700 : settings.font_style === 'medium' ? 500 : 400
   const fontStyle = settings.font_style === 'italic' ? 'italic' : 'normal'
@@ -170,9 +157,7 @@ function drawWatermark(
   context.save()
   context.globalAlpha = settings.opacity / 100
   if (logoOn) {
-    const mark = custom
-      ? custom
-      : coloredLogo(logos.brand, settings.color, logoWidth, logoHeight)
+    const mark = custom ?? logos.brand
     context.drawImage(mark, box.x + (box.width - logoWidth) / 2, box.y, logoWidth, logoHeight)
   }
   if (text) {

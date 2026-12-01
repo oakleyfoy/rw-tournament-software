@@ -452,21 +452,11 @@ def _brand_logo() -> Image.Image:
     return _BRAND_LOGO
 
 
-def _colored_brand_logo(color: tuple[int, int, int], max_width: int, max_height: int) -> Image.Image:
-    """Scale the white RW emblem and recolor it without losing the brush edge."""
+def _scaled_brand_logo(max_width: int, max_height: int) -> Image.Image:
+    """Scale the RW emblem. The tennis ball keeps its own color."""
     source = _brand_logo().copy()
     source.thumbnail((max(1, max_width), max(1, max_height)), Image.Resampling.LANCZOS)
-    _red, _green, _blue, alpha = source.split()
-    red, green, blue = color
-    return Image.merge(
-        "RGBA",
-        (
-            Image.new("L", source.size, red),
-            Image.new("L", source.size, green),
-            Image.new("L", source.size, blue),
-            alpha,
-        ),
-    )
+    return source
 
 
 def _watermark_layer(settings: dict, target_width: int, logo: Optional[Image.Image]) -> Image.Image:
@@ -504,8 +494,8 @@ def _watermark_layer(settings: dict, target_width: int, logo: Optional[Image.Ima
             logo_max_h = logo_max_w
         else:
             logo_max_w = max(1, int(target_width * 0.28 * 0.78 * scale))
-            logo_max_h = max(1, int(logo_max_w * 547 / 1011))
-            logo_image = _colored_brand_logo(color, logo_max_w, logo_max_h)
+            logo_max_h = max(1, int(logo_max_w * 492 / 984))
+            logo_image = _scaled_brand_logo(logo_max_w, logo_max_h)
         logo_max_w = min(printable, logo_max_w)
         logo_image.thumbnail((logo_max_w, logo_max_h), Image.Resampling.LANCZOS)
         logo_h = logo_image.height

@@ -395,7 +395,7 @@ export default function PhotoPrintPage() {
       : settings?.event_text || ''
   const showLogo = settings ? ['logo_and_text', 'logo_only', 'custom_logo'].includes(settings.content_mode) : false
   const logoWidth = showLogo && settings ? logoPixelWidth(frameWidth, settings.logo_scale) : 0
-  const logoHeight = showLogo ? logoWidth * (547 / 1011) : 0
+  const logoHeight = showLogo ? logoWidth * (492 / 984) : 0
   const textWidth = settings && watermarkText ? wordingPixelWidth(frameWidth, settings.size_percent) : 0
   const wordingWeight = settings?.font_style === 'bold' ? 700 : settings?.font_style === 'medium' ? 500 : 400
   const wordingStyle = settings?.font_style === 'italic' ? 'italic' : 'normal'
@@ -538,22 +538,11 @@ export default function PhotoPrintPage() {
                   {showLogo && (settings.content_mode === 'custom_logo' && logoSrc
                     ? <img className="photo-print-logo" src={logoSrc} alt="" style={{ width: logoWidth, height: 'auto' }} />
                     : (
-                      <span
+                      <img
                         className="photo-print-logo"
-                        aria-label="RacquetWar"
-                        style={{
-                          width: logoWidth,
-                          height: logoWidth * (547 / 1011),
-                          backgroundColor: settings.color,
-                          maskImage: 'url(/assets/rw-watermark-logo.png)',
-                          WebkitMaskImage: 'url(/assets/rw-watermark-logo.png)',
-                          maskRepeat: 'no-repeat',
-                          WebkitMaskRepeat: 'no-repeat',
-                          maskPosition: 'center',
-                          WebkitMaskPosition: 'center',
-                          maskSize: 'contain',
-                          WebkitMaskSize: 'contain',
-                        }}
+                        src="/assets/rw-watermark-logo.png"
+                        alt="RacquetWar"
+                        style={{ width: logoWidth, height: 'auto' }}
                       />
                     ))}
                   {watermarkText && <span className="photo-print-wording" style={{ fontSize: wordingFont }}>{watermarkText}</span>}
