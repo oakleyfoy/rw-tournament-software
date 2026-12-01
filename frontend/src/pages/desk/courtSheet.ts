@@ -460,6 +460,8 @@ function divisionFromMatchCode(matchCode: string | null | undefined): string {
 
 export type SlotCover = { minutes: number; active: boolean }
 
+export type CourtWindow = { startMinutes: number; endMinutes: number; kind: 'open' | 'close' }
+
 export const ACTIVE_TIME_TINTS = [
   { bg: '#fff8e1', border: '#f9a825' },
   { bg: '#f3e5f5', border: '#8e24aa' },
@@ -481,7 +483,22 @@ export function activeTimeTint(sortTime: string | null | undefined, times: strin
   return ACTIVE_TIME_TINTS[(found < 0 ? 0 : found) % ACTIVE_TIME_TINTS.length]
 }
 
-export function courtOpenAt(slots: SlotCover[], nowMinutes: number | null): { open: boolean; untilMinutes: number | null } {
+export function courtOpenAt(
+  slots: SlotCover[],
+  nowMinutes: number | null,
+  windows: CourtWindow[] = [],
+): { open: boolean; untilMinutes: number | null } {
+  if (nowMinutes != null) {
+    let effect: CourtWindow['kind'] | null = null
+    for (const window of windows) {
+      if (window.startMinutes <= nowMinutes && nowMinutes < window.endMinutes) effect = window.kind
+    }
+    if (effect === 'open') return { open: true, untilMinutes: null }
+    if (effect === 'close') {
+      const next = [...slots].sort((a, b) => a.minutes - b.minutes).find((slot) => slot.minutes > nowMinutes && slot.active)
+      return { open: false, untilMinutes: next ? next.minutes : null }
+    }
+  }
   const ordered = [...slots].sort((a, b) => a.minutes - b.minutes)
   if (!ordered.length) return { open: false, untilMinutes: null }
   if (nowMinutes == null) {

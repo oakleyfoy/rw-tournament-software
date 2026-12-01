@@ -774,6 +774,14 @@ class SnapshotSlot(BaseModel):
     assigned_match_id: Optional[int] = None
 
 
+class CourtAvailabilityWindow(BaseModel):
+    day_date: str
+    court_number: int
+    start_time: str
+    end_time: str
+    kind: str
+
+
 class PlayerCheckInState(BaseModel):
     player_id: Optional[int] = None
     player_display: str
@@ -968,6 +976,7 @@ class DeskSnapshotResponse(BaseModel):
     on_deck_by_court: Dict[str, DeskMatchItem]
     board_by_court: List[BoardCourtSlot]
     slots: List[SnapshotSlot] = []
+    court_availability: List[CourtAvailabilityWindow] = []
     management_mode: str = MODE_CHECKIN_MANAGEMENT
     checkin_matches: List[CheckInMatchItem] = []
     ready_queue: List[ReadyQueueItem] = []
@@ -2583,6 +2592,43 @@ def desk_snapshot(
                 )
             )
 
+        from app.models.court_availability_override import CourtAvailabilityClosure, CourtAvailabilityOverride
+
+        def _window_time(value) -> str:
+            return value.strftime("%H:%M") if hasattr(value, "strftime") else str(value)[:5]
+
+        availability_windows: List[CourtAvailabilityWindow] = []
+        opening_rows = session.exec(
+            select(CourtAvailabilityOverride)
+            .where(CourtAvailabilityOverride.schedule_version_id == version.id)
+            .order_by(CourtAvailabilityOverride.id)
+        ).all()
+        closing_rows = session.exec(
+            select(CourtAvailabilityClosure)
+            .where(CourtAvailabilityClosure.schedule_version_id == version.id)
+            .order_by(CourtAvailabilityClosure.id)
+        ).all()
+        for row in opening_rows:
+            availability_windows.append(
+                CourtAvailabilityWindow(
+                    day_date=row.day_date.isoformat(),
+                    court_number=row.court_number,
+                    start_time=_window_time(row.start_time),
+                    end_time=_window_time(row.end_time),
+                    kind="open",
+                )
+            )
+        for row in closing_rows:
+            availability_windows.append(
+                CourtAvailabilityWindow(
+                    day_date=row.day_date.isoformat(),
+                    court_number=row.court_number,
+                    start_time=_window_time(row.start_time),
+                    end_time=_window_time(row.end_time),
+                    kind="close",
+                )
+            )
+
         courts_sorted = sorted(
             courts_set,
             key=lambda c: (
@@ -2705,6 +2751,7 @@ def desk_snapshot(
             on_deck_by_court=on_deck,
             board_by_court=board,
             slots=snapshot_slots,
+            court_availability=availability_windows,
             management_mode=management_mode,
             checkin_matches=checkin_matches,
             ready_queue=ready_queue,
@@ -7374,7 +7421,7 @@ class CourtAvailabilityRequest(BaseModel):
     court_number: int
     scope: str = "slot"
     action: str = "open"
-    start_time: str
+    start_time: Optional[str] = None
     end_time: Optional[str] = None
 
 
@@ -7401,16 +7448,24 @@ def make_court_available(
     payload: CourtAvailabilityRequest,
     session: Session = Depends(get_session),
 ):
-    """Open or close one court range without changing the original schedule."""
-    from app.services.court_availability import CourtAvailabilityConflict, close_court, open_court
-    from app.services.dashboard_progression import progress_version_day
+    """Open or close one court range without changing the original schedule.
+
+    Scope "now" opens the selected court from the operational clock. It does
+    not send texts and does not move matches that are already assigned.
+    """
+    from app.services.court_availability import (
+        CourtAvailabilityConflict,
+        close_court,
+        open_court,
+        set_operational_opening,
+    )
+    from app.services.dashboard_progression import operational_clock, progress_version_day
 
     tournament, version = _draft_version_or_400(session, tournament_id, payload.version_id)
     try:
         day = date.fromisoformat(payload.day_date)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Day must be YYYY-MM-DD.") from exc
-    start = _parse_hhmm(payload.start_time)
     court_slots = session.exec(
         select(ScheduleSlot).where(
             ScheduleSlot.schedule_version_id == version.id,
@@ -7419,6 +7474,37 @@ def make_court_available(
         )
     ).all()
     scope = (payload.scope or "slot").strip().lower()
+    day_ends = [slot.end_time for slot in court_slots if slot.end_time is not None]
+    day_end = max(day_ends) if day_ends else dt_time(23, 59)
+    if scope == "now":
+        try:
+            start = operational_clock(session, tournament, version, day)
+            end = _parse_hhmm(payload.end_time) if payload.end_time else day_end
+            set_operational_opening(
+                session,
+                tournament_id=tournament.id or tournament_id,
+                version_id=version.id or payload.version_id,
+                day=day,
+                court_number=payload.court_number,
+                start=start,
+                end=end,
+                day_end=day_end,
+            )
+            progress_version_day(session, tournament, version, day)
+        except CourtAvailabilityConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        session.commit()
+        _bump_desk_snapshot()
+        return {
+            "court_number": payload.court_number,
+            "day_date": payload.day_date,
+            "status": "available",
+        }
+    if not payload.start_time:
+        raise HTTPException(status_code=400, detail="Time must be HH:MM.")
+    start = _parse_hhmm(payload.start_time)
     if scope == "range":
         if not payload.end_time:
             raise HTTPException(status_code=400, detail="A time range needs an end time.")

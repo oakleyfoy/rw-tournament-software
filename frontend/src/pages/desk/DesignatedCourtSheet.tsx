@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react'
-import type { DeskMatchItem, SnapshotSlot } from '../../api/client'
+import type { CourtAvailabilityWindow, DeskMatchItem, SnapshotSlot } from '../../api/client'
 import { TeamPhotoThumb } from '../../components/TeamPhotoThumb'
 import MatchTextDialog, { type MatchTextPlayer, type MatchTextResult } from './MatchTextDialog'
 import { copySmsStatusColor, type CopySmsStatus } from './copySmsStatus'
@@ -10,6 +10,7 @@ import {
   COMPLETED_CARD,
   courtOpenAt,
   divisionAbbreviation,
+  type CourtWindow,
   drawAbbreviation,
   earliestUnfinished,
   elapsedMinutes,
@@ -51,11 +52,12 @@ type Props = {
   onMakeCourtAvailable?: (input: {
     dayDate: string
     courtNumber: number
-    scope: 'slot' | 'range' | 'rest'
+    scope: 'slot' | 'range' | 'rest' | 'now'
     action: 'open' | 'close'
-    startTime: string
+    startTime?: string
     endTime?: string
   }) => Promise<void>
+  availability?: CourtAvailabilityWindow[]
   onRestoreCourtAvailability?: (input: { dayDate: string; courtNumber: number }) => Promise<string | null>
   onInteractionChange?: (active: boolean) => void
   rosterByTeam?: Record<number, { id: number; name: string; phone?: string | null; consent?: string | null; slot?: 1 | 2 }[]>
@@ -142,7 +144,7 @@ export default function DesignatedCourtSheet(props: Props) {
     dayStarted = false, dayPaused = false, onStartDay, onSetPaused,
     isCopy = false, smsStatus = null, testClock = null, simulatedAt = null, serverNow = null, clockFrozen = false,
     onSetTestClock, onAdvanceClock, onFreezeClock, canSimulate = false, onOpenSimulation,
-    trophyPending = 0, onOpenTrophies, onMakeCourtAvailable, onRestoreCourtAvailability,
+    trophyPending = 0, onOpenTrophies, onMakeCourtAvailable, onRestoreCourtAvailability, availability = [],
   } = props
   const [availabilityCourt, setAvailabilityCourt] = useState<{ court: ScheduleCourt; slot: SnapshotSlot; scope?: 'slot' | 'range' | 'rest' } | null>(null)
   const [dragMatchId, setDragMatchId] = useState<number | null>(null)
@@ -350,6 +352,7 @@ export default function DesignatedCourtSheet(props: Props) {
                 onDrop={(matchId) => dropOnLive(matchId, court)}
                 onDragState={hold}
                 onDragMatch={(matchId) => { setDragMatchId(matchId); hold(matchId != null) }}
+                windows={courtWindows(availability, selectedDay, court.courtNumber)}
                 onUnavailable={(slot) => setAvailabilityCourt({ court, slot })}
               />
             )
@@ -418,8 +421,9 @@ export default function DesignatedCourtSheet(props: Props) {
                     ) : !cell || cell.slot.is_active === false ? (
                       <button
                         type="button"
+                        aria-label={cell ? `Court ${court.courtNumber} unavailable` : undefined}
                         onClick={() => { if (cell) setAvailabilityCourt({ court, slot: cell.slot }) }}
-                        style={{ width: '100%', border: 'none', background: 'transparent', color: '#eceff1', fontSize: 10, fontWeight: 800, cursor: cell ? 'pointer' : 'default', padding: 4 }}
+                        style={{ width: '100%', height: '100%', minHeight: 54, border: 'none', background: 'transparent', color: '#eceff1', fontSize: 10, fontWeight: 800, cursor: cell ? 'pointer' : 'default', padding: 4 }}
                       >
                         Unavailable
                       </button>
@@ -448,7 +452,7 @@ export default function DesignatedCourtSheet(props: Props) {
           court={availabilityCourt.court}
           slot={availabilityCourt.slot}
           day={selectedDay}
-          initialScope={availabilityCourt.scope}
+          availability={availability.filter((row) => row.day_date === selectedDay && row.court_number === availabilityCourt.court.courtNumber)}
           onClose={() => setAvailabilityCourt(null)}
           onMake={onMakeCourtAvailable}
           onRestore={onRestoreCourtAvailability}
@@ -489,8 +493,18 @@ function untilLabel(minutes: number | null): string {
   return `${hour % 12 || 12}:${String(minute).padStart(2, '0')} ${suffix}`
 }
 
+function courtWindows(rows: CourtAvailabilityWindow[], day: string, courtNumber: number): CourtWindow[] {
+  return rows
+    .filter((row) => row.day_date === day && row.court_number === courtNumber)
+    .map((row) => ({
+      startMinutes: minutesFromSort(row.start_time) ?? 0,
+      endMinutes: minutesFromSort(row.end_time) ?? 0,
+      kind: row.kind,
+    }))
+}
+
 function LiveCell({
-  court, cells, covers, compact, photoSize, tick, isCopy, clockMs, dayStarted, dayPaused, nowMinutes, liveTeamIds, matches, noteFor, recipientCount, slotTimes, onOpen, onText, onOpenNotes, onDrop, onDragState, onDragMatch, onUnavailable,
+  court, cells, covers, compact, photoSize, tick, isCopy, clockMs, dayStarted, dayPaused, nowMinutes, liveTeamIds, matches, noteFor, recipientCount, slotTimes, windows = [], onOpen, onText, onOpenNotes, onDrop, onDragState, onDragMatch, onUnavailable,
 }: {
   court: ScheduleCourt
   cells: ScheduleCell[]
@@ -508,6 +522,7 @@ function LiveCell({
   noteFor: (match: DeskMatchItem) => { players: { id: number; name: string; team?: 1 | 2 }[]; teamNotes: { label: string; body: string }[]; teamLabels: { 1: string; 2: string }; hasNotes: boolean; showNotes: boolean }
   recipientCount: (match: DeskMatchItem) => number
   slotTimes: string[]
+  windows?: CourtWindow[]
   onOpen: (match: DeskMatchItem) => void
   onText: (match: DeskMatchItem) => void
   onOpenNotes?: (players: { id: number; name: string; team?: 1 | 2 }[], teamNotes: { label: string; body: string }[], teamLabels?: { 1: string; 2: string }) => void
@@ -553,15 +568,16 @@ function LiveCell({
   if (court.closed) {
     return <div style={{ ...liveCard, background: '#ffcdd2', color: '#b71c1c' }}><b>CLOSED</b></div>
   }
-  const availability = courtOpenAt(covers, nowMinutes)
+  const availability = courtOpenAt(covers, nowMinutes, windows)
   if (!availability.open) {
     const until = untilLabel(availability.untilMinutes)
     const cover = coveringCell(cells, nowMinutes)
     return (
       <button
         type="button"
+        aria-label={`Court ${court.courtNumber} unavailable`}
         onClick={() => { if (cover) onUnavailable?.(cover.slot) }}
-        style={{ ...liveCard, background: '#37474f', color: '#eceff1', cursor: 'pointer', width: '100%' }}
+        style={{ ...liveCard, background: '#37474f', color: '#eceff1', cursor: 'pointer', width: '100%', height: '100%' }}
       >
         <b style={unavailableLabel}>UNAVAILABLE</b>
         {until && <div style={liveMeta}>Until {until}</div>}
@@ -806,20 +822,20 @@ function formatHhmm(value: string): string {
 }
 
 function CourtAvailabilityDialog({
-  schedule, court, slot, day, initialScope = 'slot', onClose, onMake, onRestore,
+  schedule, court, day, availability, onClose, onMake, onRestore,
 }: {
   schedule: DaySchedule
   court: ScheduleCourt
   slot: SnapshotSlot
   day: string
-  initialScope?: 'slot' | 'range' | 'rest'
+  availability: CourtAvailabilityWindow[]
   onClose: () => void
   onMake?: (input: {
     dayDate: string
     courtNumber: number
-    scope: 'slot' | 'range' | 'rest'
+    scope: 'slot' | 'range' | 'rest' | 'now'
     action: 'open' | 'close'
-    startTime: string
+    startTime?: string
     endTime?: string
   }) => Promise<void>
   onRestore?: (input: { dayDate: string; courtNumber: number }) => Promise<string | null>
@@ -827,16 +843,19 @@ function CourtAvailabilityDialog({
   const index = schedule.courts.findIndex((row) => row.courtNumber === court.courtNumber)
   const cells = schedule.rows.map((row) => row.cells[index]).filter((cell): cell is ScheduleCell => cell != null)
   const originallyOpen = cells.filter((cell) => cell.slot.scheduled_active !== false)
-  const firstOpen = originallyOpen[0]?.slot.start_time || null
-  const overrideActive = cells.some((cell) => (cell.slot.scheduled_active !== false) !== (cell.slot.is_active !== false))
-  const [scope, setScope] = useState<'slot' | 'range' | 'rest'>(initialScope)
-  const [rangeEnd, setRangeEnd] = useState(slot.end_time)
+  const first = originallyOpen[0]?.slot
+  const last = originallyOpen[originallyOpen.length - 1]?.slot
+  const scheduled = first && last
+    ? `${formatHhmm(first.start_time)} – ${formatHhmm(last.end_time)}`
+    : 'Not scheduled as available'
+  const opening = [...availability].reverse().find((row) => row.kind === 'open')
+  const closing = [...availability].reverse().find((row) => row.kind === 'close')
+  const [choice, setChoice] = useState<'day' | 'time'>(closing ? 'time' : 'day')
+  const [endTime, setEndTime] = useState((closing?.start_time || last?.end_time || '17:00').slice(0, 5))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const available = slot.is_active !== false
-  const current = available ? 'Available' : 'Unavailable'
 
-  const apply = async (action: 'open' | 'close') => {
+  const apply = async () => {
     if (!onMake) return
     setBusy(true)
     setError(null)
@@ -844,14 +863,13 @@ function CourtAvailabilityDialog({
       await onMake({
         dayDate: day,
         courtNumber: court.courtNumber,
-        scope,
-        action,
-        startTime: slot.start_time,
-        endTime: scope === 'range' ? rangeEnd : undefined,
+        scope: 'now',
+        action: 'open',
+        endTime: choice === 'time' ? endTime : undefined,
       })
       onClose()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : action === 'close' ? 'Could not close this court.' : 'Could not make this court available.')
+      setError(cause instanceof Error ? cause.message : 'Could not make this court available.')
     } finally {
       setBusy(false)
     }
@@ -872,39 +890,33 @@ function CourtAvailabilityDialog({
 
   return (
     <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', zIndex: 1100, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
-      <div style={{ width: 'min(420px, 100%)', background: '#fff', borderRadius: 12, padding: 16, boxShadow: '0 8px 24px rgba(0,0,0,0.2)' }}>
+      <div role="dialog" aria-label={`Court ${court.courtNumber} availability`} style={{ width: 'min(360px, 100%)', background: '#fff', borderRadius: 12, padding: 16, boxShadow: '0 8px 24px rgba(0,0,0,0.2)' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div style={{ fontSize: 18, fontWeight: 800, color: '#1a237e' }}>{court.courtName}</div>
+          <div style={{ fontSize: 18, fontWeight: 800, color: '#1a237e' }}>Court {court.courtNumber}</div>
           <button type="button" onClick={onClose} aria-label="Close" style={{ border: 'none', background: 'transparent', fontSize: 20, cursor: 'pointer' }}>×</button>
         </div>
         <div style={{ marginTop: 8, fontSize: 13, color: '#455a64' }}>{formatDay(day)}</div>
-        <div style={{ marginTop: 10, fontSize: 13 }}><b>Current status:</b> {current}</div>
-        <div style={{ marginTop: 4, fontSize: 13 }}><b>Original schedule:</b> {firstOpen ? `Available from ${formatHhmm(firstOpen)}` : 'Not scheduled as available'}</div>
-        {firstOpen && <div style={{ marginTop: 4, fontSize: 13 }}><b>Originally available:</b> {formatHhmm(firstOpen)}</div>}
-        <div style={{ marginTop: 12, fontSize: 13, fontWeight: 800 }}>Apply to</div>
+        <div style={{ marginTop: 10, fontSize: 13 }}><b>Scheduled availability:</b> {scheduled}</div>
+        {opening && (
+          <div style={{ marginTop: 4, fontSize: 13 }}>
+            <b>Current override:</b> {closing ? `Until ${formatHhmm(closing.start_time)}` : 'End of day'}
+          </div>
+        )}
+        <div style={{ marginTop: 12, fontSize: 13, fontWeight: 800 }}>Available until</div>
         <label style={{ display: 'block', marginTop: 6, fontSize: 13 }}>
-          <input type="radio" checked={scope === 'slot'} onChange={() => setScope('slot')} /> This time slot ({formatHhmm(slot.start_time)})
+          <input type="radio" name="court-open-until" checked={choice === 'day'} onChange={() => setChoice('day')} /> End of Day
         </label>
         <label style={{ display: 'block', marginTop: 6, fontSize: 13 }}>
-          <input type="radio" checked={scope === 'range'} onChange={() => setScope('range')} /> A time range through
-          <input type="time" value={rangeEnd.slice(0, 5)} onChange={(event) => { setRangeEnd(event.target.value); setScope('range') }} style={{ marginLeft: 8 }} />
-        </label>
-        <label style={{ display: 'block', marginTop: 6, fontSize: 13 }}>
-          <input type="radio" checked={scope === 'rest'} onChange={() => setScope('rest')} /> The rest of this day
+          <input type="radio" name="court-open-until" checked={choice === 'time'} onChange={() => setChoice('time')} /> Specific End Time
+          <input type="time" aria-label="Specific end time" value={endTime} onChange={(event) => { setEndTime(event.target.value); setChoice('time') }} style={{ marginLeft: 8 }} />
         </label>
         {error && <div style={{ marginTop: 10, color: '#c62828', fontSize: 13 }}>{error}</div>}
-        {available ? (
-          <button type="button" disabled={busy} onClick={() => { void apply('close') }} style={{ width: '100%', marginTop: 14, padding: '10px 12px', border: 'none', borderRadius: 8, background: '#37474f', color: '#fff', fontWeight: 800, cursor: 'pointer' }}>
-            {busy ? 'Saving...' : 'Make Court Unavailable'}
-          </button>
-        ) : (
-          <button type="button" disabled={busy} onClick={() => { void apply('open') }} style={{ width: '100%', marginTop: 14, padding: '10px 12px', border: 'none', borderRadius: 8, background: '#2e7d32', color: '#fff', fontWeight: 800, cursor: 'pointer' }}>
-            {busy ? 'Saving...' : 'Make Court Available'}
-          </button>
-        )}
-        {overrideActive && (
+        <button type="button" disabled={busy || (choice === 'time' && !endTime)} onClick={() => { void apply() }} style={{ width: '100%', marginTop: 14, padding: '10px 12px', border: 'none', borderRadius: 8, background: '#2e7d32', color: '#fff', fontWeight: 800, cursor: 'pointer' }}>
+          {busy ? 'Saving...' : 'Make Court Available Now'}
+        </button>
+        {opening && (
           <button type="button" disabled={busy} onClick={() => { void restore() }} style={{ width: '100%', marginTop: 8, padding: '10px 12px', borderRadius: 8, border: '1px solid #b0bec5', background: '#fff', fontWeight: 700, cursor: 'pointer' }}>
-            Restore Original Availability
+            Remove override
           </button>
         )}
       </div>

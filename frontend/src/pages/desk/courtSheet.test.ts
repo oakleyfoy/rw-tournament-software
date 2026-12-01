@@ -235,6 +235,20 @@ describe('court sheet schedule', () => {
     expect(courtOpenAt(slots, 12 * 60)).toEqual({ open: true, untilMinutes: null })
   })
 
+  it('opens a court from the operational clock and closes it again at a specific end', () => {
+    const slots = [{ minutes: 12 * 60, active: true }, { minutes: 13 * 60, active: false }]
+    const opened = [{ startMinutes: 11 * 60 + 30, endMinutes: 16 * 60, kind: 'open' as const }]
+    expect(courtOpenAt(slots, 11 * 60 + 29, opened)).toEqual({ open: false, untilMinutes: 12 * 60 })
+    expect(courtOpenAt(slots, 11 * 60 + 30, opened)).toEqual({ open: true, untilMinutes: null })
+    expect(courtOpenAt(slots, 11 * 60 + 45, opened)).toEqual({ open: true, untilMinutes: null })
+    const limited = [
+      { startMinutes: 11 * 60 + 30, endMinutes: 12 * 60 + 30, kind: 'open' as const },
+      { startMinutes: 12 * 60 + 30, endMinutes: 16 * 60, kind: 'close' as const },
+    ]
+    expect(courtOpenAt(slots, 12 * 60, limited)).toEqual({ open: true, untilMinutes: null })
+    expect(courtOpenAt(slots, 12 * 60 + 30, limited)).toEqual({ open: false, untilMinutes: null })
+  })
+
   it('gives each scheduled time its own active color', () => {
     const times = ['09:00', '10:00', '11:00', '12:00']
     const colors = times.map((time) => activeTimeTint(time, times).bg)

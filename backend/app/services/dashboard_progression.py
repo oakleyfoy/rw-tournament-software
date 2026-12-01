@@ -239,6 +239,30 @@ def ensure_clock_anchor(run: DeskDayRun, real_now: Optional[datetime] = None) ->
     return True
 
 
+def operational_clock(
+    session: Session,
+    tournament: Tournament,
+    version: ScheduleVersion,
+    day: date,
+    now: Optional[datetime] = None,
+) -> time:
+    """The minute the desk is operating on.
+
+    Copies follow the simulated clock. A real tournament follows its local time.
+    """
+    if is_tournament_copy(tournament):
+        if version.id is None:
+            raise ValueError("Schedule version is missing")
+        run = _day_run(session, version.id, day)
+        simulated = operational_simulated_at(run) if run is not None else None
+        if simulated is None:
+            raise ValueError("Start the day before opening a court on a tournament copy.")
+        local = tournament_local_now(tournament, _as_aware(tournament, simulated))
+    else:
+        local = tournament_local_now(tournament, now)
+    return time(local.hour, local.minute)
+
+
 def clock_reading(run: DeskDayRun, real_now: Optional[datetime] = None) -> tuple[Optional[datetime], datetime]:
     """Operational simulated time and the real UTC instant it was measured."""
     current = _naive_utc(real_now or datetime.utcnow())
@@ -266,8 +290,23 @@ def _court_open_at(
     court_number: int,
     now_minutes: int,
     open_slots: Optional[set[int]] = None,
+    openings=None,
+    closures=None,
 ) -> bool:
-    """A court is open only when the slot covering the operational time is active."""
+    """A court is open when the covering slot is active, or a staff window says so.
+
+    An opening that starts at the operational clock makes the court available
+    before its first scheduled slot. A later closure stops new matches without
+    changing a match that is already in progress.
+    """
+    if (openings or closures) and 0 <= now_minutes < 24 * 60:
+        from app.services.court_availability import minute_effect
+
+        effect = minute_effect(openings or [], closures or [], court_number, time(now_minutes // 60, now_minutes % 60))
+        if effect == "close":
+            return False
+        if effect == "open":
+            return True
     court_slots = sorted(
         (slot for slot in slots if slot.court_number == court_number and slot.start_time is not None),
         key=lambda slot: slot.start_time or time.min,
@@ -315,10 +354,11 @@ def progress_version_day(
     else:
         now_minutes = _minutes(local_now.time())
 
-    from app.services.court_availability import effectively_open_slot_ids
+    from app.services.court_availability import availability_ranges, effectively_open_slot_ids
 
     closed = _closed_labels(session, tournament.id or 0)
     open_slots = effectively_open_slot_ids(session, version.id, day)
+    openings, closures = availability_ranges(session, version.id, day)
     day_slots = list(
         session.exec(
             select(ScheduleSlot).where(
@@ -352,7 +392,7 @@ def progress_version_day(
         if not is_preassigned(event, day):
             continue
         team_ids = {team_id for team_id in (match.team_a_id, match.team_b_id) if team_id}
-        if not _court_open_at(day_slots, court_number, now_minutes, open_slots):
+        if not _court_open_at(day_slots, court_number, now_minutes, open_slots, openings, closures):
             continue
         allowed, _reason = auto_start_decision(
             day_started=True,

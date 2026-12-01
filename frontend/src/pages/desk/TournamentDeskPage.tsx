@@ -8867,9 +8867,9 @@ export default function TournamentDeskPage() {
   const handleMakeCourtAvailable = useCallback(async (input: {
     dayDate: string
     courtNumber: number
-    scope: 'slot' | 'range' | 'rest'
+    scope: 'slot' | 'range' | 'rest' | 'now'
     action: 'open' | 'close'
-    startTime: string
+    startTime?: string
     endTime?: string
   }) => {
     if (!tid || !data) return
@@ -11054,6 +11054,7 @@ export default function TournamentDeskPage() {
               onCourtState={(courtLabel, closed, note) => { void handleCourtStateChange(courtLabel, { is_closed: closed, note }) }}
               onMakeCourtAvailable={handleMakeCourtAvailable}
               onRestoreCourtAvailability={handleRestoreCourtAvailability}
+              availability={data.court_availability || []}
               onInteractionChange={(active) => { courtSheetHold.current = active }}
               rosterByTeam={Object.fromEntries(deskTeams.map((team) => [team.team_id, [
                 team.player1_id ? { id: team.player1_id, name: team.player1_name || 'Player 1', phone: team.player1_cellphone, consent: team.player1_sms_consent, slot: 1 as const } : null,

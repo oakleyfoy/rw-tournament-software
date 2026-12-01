@@ -3176,6 +3176,14 @@ export interface BoardCourtSlot {
   on_deck: DeskMatchItem | null
 }
 
+export interface CourtAvailabilityWindow {
+  day_date: string
+  court_number: number
+  start_time: string
+  end_time: string
+  kind: 'open' | 'close'
+}
+
 export interface SnapshotSlot {
   slot_id: number
   day_date: string
@@ -3335,6 +3343,7 @@ export interface DeskSnapshotResponse {
   on_deck_by_court: Record<string, DeskMatchItem>
   board_by_court: BoardCourtSlot[]
   slots: SnapshotSlot[]
+  court_availability?: CourtAvailabilityWindow[]
   management_mode: 'court_management' | 'checkin_management'
   checkin_matches: CheckInMatchItem[]
   ready_queue: ReadyQueueItem[]
@@ -3596,9 +3605,9 @@ export async function deskSetCourtAvailability(
     version_id: number
     day_date: string
     court_number: number
-    scope: 'slot' | 'range' | 'rest'
+    scope: 'slot' | 'range' | 'rest' | 'now'
     action: 'open' | 'close'
-    start_time: string
+    start_time?: string
     end_time?: string
   },
 ): Promise<{ status: string }> {

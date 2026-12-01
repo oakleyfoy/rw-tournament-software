@@ -123,6 +123,47 @@ def slot_effectively_active(session: Session, slot: Optional[ScheduleSlot]) -> b
     return slot.id in effectively_open_slot_ids(session, slot.schedule_version_id, slot.day_date)
 
 
+def availability_ranges(session: Session, version_id: int, day: date):
+    """Openings and closures for one day, oldest first."""
+    openings = list(
+        session.exec(
+            select(CourtAvailabilityOverride)
+            .where(
+                CourtAvailabilityOverride.schedule_version_id == version_id,
+                CourtAvailabilityOverride.day_date == day,
+            )
+            .order_by(CourtAvailabilityOverride.id)
+        ).all()
+    )
+    closures = list(
+        session.exec(
+            select(CourtAvailabilityClosure)
+            .where(
+                CourtAvailabilityClosure.schedule_version_id == version_id,
+                CourtAvailabilityClosure.day_date == day,
+            )
+            .order_by(CourtAvailabilityClosure.id)
+        ).all()
+    )
+    return openings, closures
+
+
+def minute_effect(openings, closures, court_number: int, minute: time) -> Optional[str]:
+    """Newest staff window covering this minute. None means the schedule stands."""
+    latest: Optional[str] = None
+    latest_key = None
+    for kind, rows in (("open", openings), ("close", closures)):
+        for row in rows:
+            if row.court_number != court_number or row.start_time is None or row.end_time is None:
+                continue
+            if row.start_time <= minute < row.end_time:
+                key = (row.created_at or datetime.min, row.id or 0)
+                if latest_key is None or key >= latest_key:
+                    latest_key = key
+                    latest = kind
+    return latest
+
+
 def open_court(
     session: Session,
     *,
@@ -233,6 +274,64 @@ def close_court(
     session.add(row)
     session.flush()
     return row
+
+
+def set_operational_opening(
+    session: Session,
+    *,
+    tournament_id: int,
+    version_id: int,
+    day: date,
+    court_number: int,
+    start: time,
+    end: time,
+    day_end: time,
+) -> CourtAvailabilityOverride:
+    """Replace one court's dashboard override for one day.
+
+    ScheduleSlot.is_active is left untouched. A specific end writes a closure
+    after that minute so later slots do not take a new match. A match that is
+    already in progress is not changed.
+    """
+    if day_end <= start:
+        raise ValueError("The court has no remaining time on this day.")
+    if end > day_end:
+        end = day_end
+    if end <= start:
+        raise ValueError("The availability range must end after it starts.")
+    for model in (CourtAvailabilityOverride, CourtAvailabilityClosure):
+        rows = session.exec(
+            select(model).where(
+                model.schedule_version_id == version_id,
+                model.day_date == day,
+                model.court_number == court_number,
+            )
+        ).all()
+        for row in rows:
+            session.delete(row)
+    session.flush()
+    opening = open_court(
+        session,
+        tournament_id=tournament_id,
+        version_id=version_id,
+        day=day,
+        court_number=court_number,
+        start=start,
+        end=end,
+    )
+    if end < day_end:
+        session.add(
+            CourtAvailabilityClosure(
+                tournament_id=tournament_id,
+                schedule_version_id=version_id,
+                day_date=day,
+                court_number=court_number,
+                start_time=end,
+                end_time=day_end,
+            )
+        )
+        session.flush()
+    return opening
 
 
 def restore_court(
