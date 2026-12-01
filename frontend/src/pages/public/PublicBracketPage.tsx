@@ -148,7 +148,7 @@ function BracketSide({
   phoneMode,
 }: {
   name: string
-  teamId: number | null
+  teamId?: number | null
   photoVersion?: string | null
   photoSize: number
   winner: boolean
