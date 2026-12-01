@@ -14,6 +14,8 @@ from sqlmodel import Session, select
 from app.models.event import Event, EventCategory
 from app.models.match import Match
 from app.models.team import Team
+from app.models.team_photo import TeamOfficialPhoto
+from app.models.team_player import TeamPlayer
 from app.models.team_avoid_edge import TeamAvoidEdge
 from app.models.temporary_player_lookup import TemporaryPlayerLookup
 from app.models.tournament_import import TournamentDrawPlan, TournamentImport
@@ -341,6 +343,12 @@ def _rebind_partner_replacements(
         if snapshot_claims.get(snapshot.team_key) != 1 or team.id is None or live_claims.get(team.id) != 1:
             continue
         before = team.source_team_key
+        incoming_ids = _snapshot_player_rw_ids(snapshot)
+        previous_ids = _live_player_rw_ids(team)
+        for slot, current in ((1, team.player1_rw_id), (2, team.player2_rw_id)):
+            current_id = _real_rw_id(current)
+            if current_id and current_id not in incoming_ids and current_id in previous_ids:
+                _release_replaced_player_slot(session, team, slot, current_id, result)
         _apply_placeholder_partner(session, team, snapshot)
         session.add(team)
         _record_field_change(
@@ -934,7 +942,9 @@ def _snapshot_name_match(team: Team, snapshot_teams: list[SnapshotTeam]) -> Opti
             name = " ".join((player.name or "").split()).casefold()
             if name and not _name_has_placeholder(name):
                 player_names.append(name)
-        if any(part == player or player.startswith(f"{part} ") for part in parts for player in player_names):
+        from app.services.person_names import roster_names_match
+
+        if any(roster_names_match(part, player) for part in parts for player in player_names):
             matches.append(snapshot)
     if len(matches) != 1:
         return None
@@ -2225,6 +2235,90 @@ def project_approved_roster(
     return result
 
 
+def _slot_person_replaced(previous_rw_id: Optional[str], next_rw_id: Optional[str]) -> bool:
+    """A different RW id is a different person. A corrected name keeps the same id."""
+    previous = _real_rw_id(previous_rw_id)
+    nxt = _real_rw_id(next_rw_id)
+    return bool(previous and nxt and previous != nxt)
+
+
+def _release_replaced_player_slot(
+    session: Session,
+    team: Team,
+    slot: int,
+    previous_rw_id: str,
+    result: RosterProjectionResult,
+) -> None:
+    """Drop the previous person's personal records from this slot.
+
+    The team row, its matches, and its court assignments stay. The replacement
+    does not receive the previous phone, email, towel, report link, notes, or
+    check-in. Notes and check-in remain on the previous player id.
+    """
+    if slot == 1:
+        team.player1_cellphone = None
+        team.p1_cell = None
+        team.player1_email = None
+        team.p1_email = None
+    else:
+        team.player2_cellphone = None
+        team.p2_cell = None
+        team.player2_email = None
+        team.p2_email = None
+    session.add(team)
+
+    if team.id is not None:
+        link = session.exec(
+            select(TeamPlayer).where(TeamPlayer.team_id == team.id, TeamPlayer.lineup_slot == slot)
+        ).first()
+        if link is not None:
+            session.delete(link)
+            session.flush()
+
+    event = session.get(Event, team.event_id)
+    tournament_id = event.tournament_id if event is not None else None
+    if tournament_id is not None:
+        towel_rows = session.exec(
+            select(TemporaryPlayerLookup).where(TemporaryPlayerLookup.tournament_id == tournament_id)
+        ).all()
+        for row in towel_rows:
+            same_person = _real_rw_id(row.source_rw_id) == previous_rw_id
+            same_slot = row.source_team_key == team.source_team_key and row.lineup_slot == slot
+            if not same_person and not same_slot:
+                continue
+            session.delete(row)
+        session.flush()
+
+    if team.id is not None:
+        photo = session.exec(select(TeamOfficialPhoto).where(TeamOfficialPhoto.team_id == team.id)).first()
+        if photo is not None:
+            result.warnings.append(
+                _warning(
+                    "official_photo_needs_replacement",
+                    "Team composition changed. The official team photograph needs a new picture.",
+                    teamId=team.id,
+                    lineupSlot=slot,
+                )
+            )
+        if tournament_id is not None:
+            finals = session.exec(
+                select(Match).where(
+                    Match.tournament_id == tournament_id,
+                    or_(Match.team_a_id == team.id, Match.team_b_id == team.id),
+                    Match.runtime_status == "FINAL",
+                )
+            ).all()
+            if finals:
+                result.warnings.append(
+                    _warning(
+                        "replacement_on_completed_match",
+                        "A player was replaced on a team that already has a completed match. The score was left as played.",
+                        teamId=team.id,
+                        matchIds=[match.id for match in finals if match.id is not None],
+                    )
+                )
+
+
 def _apply_operational_team_updates(
     session: Session,
     team: Team,
@@ -2243,6 +2337,12 @@ def _apply_operational_team_updates(
         identity_changed = True
     next_player1 = _real_rw_id(snapshot_team.player1.rw_id)
     next_player2 = _real_rw_id(snapshot_team.player2.rw_id)
+    if _slot_person_replaced(team.player1_rw_id, next_player1):
+        _release_replaced_player_slot(session, team, 1, _real_rw_id(team.player1_rw_id) or "", result)
+        identity_changed = True
+    if _slot_person_replaced(team.player2_rw_id, next_player2):
+        _release_replaced_player_slot(session, team, 2, _real_rw_id(team.player2_rw_id) or "", result)
+        identity_changed = True
     if team.player1_rw_id != next_player1 or team.player2_rw_id != next_player2:
         team.player1_rw_id = next_player1
         team.player2_rw_id = next_player2

@@ -13,6 +13,7 @@ from typing import Optional
 
 from sqlmodel import Session, select
 
+from app.models.event import Event
 from app.models.match import Match
 from app.models.match_assignment import MatchAssignment
 from app.models.player import Player
@@ -104,7 +105,9 @@ def _players_by_team(session: Session, teams: dict[int, Team]) -> dict[int, list
             if player is None:
                 continue
             used_slots.add(slot)
-            rows.append(_player_row(player, slot, team))
+            event = session.get(Event, team.event_id)
+            tournament_id = event.tournament_id if event is not None else 0
+            rows.append(_player_row(session, player, slot, team, tournament_id))
         for slot, phone in ((1, team.player1_cellphone or team.p1_cell), (2, team.player2_cellphone or team.p2_cell)):
             if slot in used_slots or any(row.get("lineup_slot") == slot for row in rows):
                 continue
@@ -116,12 +119,25 @@ def _players_by_team(session: Session, teams: dict[int, Team]) -> dict[int, list
     return result
 
 
-def _player_row(player: Player, slot: int, team: Team) -> dict:
-    phone = player.phone_e164
-    if not phone and slot == 1:
-        phone = team.player1_cellphone or team.p1_cell
-    if not phone and slot == 2:
-        phone = team.player2_cellphone or team.p2_cell
+def _player_row(session: Session, player: Player, slot: int, team: Team, tournament_id: int) -> dict:
+    from app.routes.sms import _rwos_slot_contacts, _team_slot_phone
+    from app.services.player_roster_sync import classify_text_recipient, identity_slot_name
+
+    identity_name = identity_slot_name(team, slot) if slot in (1, 2) else (player.full_name or "")
+    rwos = _rwos_slot_contacts(session, tournament_id).get(getattr(team, "source_team_key", None) or "")
+    rwos_name = rwos[0] if rwos and slot == 1 else rwos[3] if rwos else None
+    rwos_phone = rwos[1] if rwos and slot == 1 else rwos[4] if rwos else None
+    rwos_rw_id = rwos[2] if rwos and slot == 1 else rwos[5] if rwos else None
+    slot_rw_id = team.player1_rw_id if slot == 1 else team.player2_rw_id if slot == 2 else None
+    status, phone, reason = classify_text_recipient(
+        identity_name=identity_name,
+        slot_phone=_team_slot_phone(team, slot) if slot in (1, 2) else None,
+        player=player,
+        rwos_name=rwos_name,
+        rwos_phone=rwos_phone,
+        slot_rw_id=slot_rw_id,
+        rwos_rw_id=rwos_rw_id,
+    )
     return {
         "player_id": player.id,
         "name": _player_label(player.display_name or player.full_name),
@@ -129,6 +145,8 @@ def _player_row(player: Player, slot: int, team: Team) -> dict:
         "phone": phone or "",
         "consent": player.sms_consent_status or "unknown",
         "lineup_slot": slot,
+        "contact_status": status,
+        "contact_reason": reason,
     }
 
 
@@ -350,6 +368,9 @@ def _recipient(player: dict, assignment: dict) -> dict:
     elif assignment.get("schedule_pending") or not assignment.get("time_label") or not assignment.get("court_label"):
         eligible = False
         reason = "Next court or time is not confirmed"
+    elif player.get("contact_status") in {"unverified", "conflict"}:
+        eligible = False
+        reason = player.get("contact_reason") or "Contact needs review"
     elif not phone:
         eligible = False
         reason = "No cellphone on file"
@@ -367,6 +388,7 @@ def _recipient(player: dict, assignment: dict) -> dict:
         "eligible": eligible,
         "ineligible_reason": reason,
         "message": message,
+        "lineup_slot": player.get("lineup_slot"),
     }
 
 

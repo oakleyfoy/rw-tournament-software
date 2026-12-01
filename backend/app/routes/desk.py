@@ -342,20 +342,13 @@ def _team_full_name(team: Team) -> str:
 
 
 def _lookup_name_keys(value: Optional[str]) -> set[str]:
-    raw = (value or "").strip()
-    if not raw:
+    """Full-name keys only. City suffixes and Last, First order do not create a new person."""
+    from app.services.towel_roster import exact_person_name
+
+    exact = exact_person_name(value)
+    if len(exact.split()) < 2:
         return set()
-
-    keys: set[str] = set()
-    keys.add(_normalize_lookup_name(raw))
-
-    segments = [segment.strip() for segment in raw.split(",") if segment.strip()]
-    if segments:
-        keys.add(_normalize_lookup_name(segments[0]))
-    if len(segments) >= 2:
-        keys.add(_normalize_lookup_name(f"{segments[1]} {segments[0]}"))
-
-    return {key for key in keys if key}
+    return {exact}
 
 
 def _lookup_short_name_key(value: Optional[str]) -> Optional[str]:
@@ -419,10 +412,14 @@ def _clean_registered_person(value: Optional[str]) -> Optional[str]:
 
 
 def _player_identity_key(value: Optional[str]) -> Optional[str]:
-    tokens = _person_name_tokens(_clean_registered_person(value) or "")
+    """Full given name plus surname. First-plus-last would merge Mary Ann Smith with Mary Smith."""
+    from app.services.person_names import _norm_tokens
+
+    cleaned = _clean_registered_person(value)
+    tokens = _norm_tokens(cleaned or "")
     if len(tokens) < 2 or len(tokens[-1]) < 3:
         return None
-    return f"{tokens[0]} {tokens[-1]}"
+    return " ".join(tokens)
 
 
 def _ambiguous_person_short_names(labels: List[str]) -> set[str]:
@@ -498,9 +495,6 @@ def _compute_lookup_matched_names(session: Session, tournament_id: int) -> set[s
         for source in (player.display_name, player.full_name):
             for alias in _lookup_name_keys(source):
                 matched_names.add(alias)
-            short_alias = _lookup_short_name_key(source)
-            if short_alias:
-                matched_names.add(short_alias)
 
     from app.services.active_roster import team_is_active
 
@@ -514,9 +508,6 @@ def _compute_lookup_matched_names(session: Session, tournament_id: int) -> set[s
             for name in _split_team_player_names(field):
                 for alias in _lookup_name_keys(name):
                     matched_names.add(alias)
-                short_alias = _lookup_short_name_key(name)
-                if short_alias:
-                    matched_names.add(short_alias)
     return matched_names
 
 
@@ -638,26 +629,15 @@ def _resolve_lookup_player_ids(
     rows: List[Dict[str, Optional[str]]],
 ) -> List[Dict[str, Optional[str]]]:
     players = session.exec(select(Player).where(Player.tournament_id == tournament_id)).all()
-    player_by_phone = {
-        _normalize_lookup_phone(p.phone_e164): p.id
-        for p in players
-        if _normalize_lookup_phone(p.phone_e164) and p.id is not None
-    }
-    player_by_email = {
-        _normalize_lookup_email(p.email): p.id for p in players if _normalize_lookup_email(p.email) and p.id is not None
-    }
+    from app.services.player_identity import resolve_player_identity
 
     players_by_name: Dict[str, List[int]] = {}
-    players_by_short_name: Dict[str, List[int]] = {}
     for player in players:
         if player.id is None:
             continue
         for source in (player.display_name, player.full_name):
             for player_name in _lookup_name_keys(source):
                 players_by_name.setdefault(player_name, []).append(player.id)
-            short_name = _lookup_short_name_key(source)
-            if short_name:
-                players_by_short_name.setdefault(short_name, []).append(player.id)
 
     from app.services.active_roster import team_is_active
 
@@ -675,16 +655,6 @@ def _resolve_lookup_player_ids(
         for name in _split_team_player_names(field)
         for alias in _lookup_name_keys(name)
     }
-    roster_short_names = {
-        short_alias
-        for team in teams
-        for field in (team.display_name, team.name)
-        for name in _split_team_player_names(field)
-        for short_alias in [_lookup_short_name_key(name)]
-        if short_alias
-    }
-    ambiguous_short_names = _ambiguous_person_short_names(_known_person_labels(list(players), teams))
-    player_by_id = {player.id: player for player in players if player.id is not None}
 
     resolved: List[Dict[str, Optional[str]]] = []
     for row in rows:
@@ -692,35 +662,21 @@ def _resolve_lookup_player_ids(
         normalized_phone = _normalize_lookup_phone(row.get("source_phone"))
         normalized_email = _normalize_lookup_email(row.get("source_email"))
         normalized_names = _lookup_name_keys(row.get("source_name"))
-        normalized_short_name = _lookup_short_name_key(row.get("source_name"))
         normalized_name = next(iter(normalized_names), "")
 
-        if normalized_phone and normalized_phone in player_by_phone:
-            player_id = player_by_phone[normalized_phone]
-        elif normalized_email and normalized_email in player_by_email:
-            player_id = player_by_email[normalized_email]
-        else:
+        decision = resolve_player_identity(
+            players,
+            full_name=row.get("source_name"),
+            phone=normalized_phone,
+            email=normalized_email,
+        )
+        player_id = decision.player_id
+        if player_id is None and decision.status == "unmatched":
             matched_ids = {
                 player_id_match for key in normalized_names for player_id_match in players_by_name.get(key, [])
             }
             if len(matched_ids) == 1:
                 player_id = next(iter(matched_ids))
-            elif normalized_short_name and normalized_short_name not in ambiguous_short_names:
-                short_name_matches = {
-                    player_id_match for player_id_match in players_by_short_name.get(normalized_short_name, [])
-                }
-                if len(short_name_matches) == 1:
-                    matched_player = player_by_id.get(next(iter(short_name_matches)))
-                    if matched_player is not None and _lookup_row_fits_player(
-                        TemporaryPlayerLookup(
-                            tournament_id=tournament_id,
-                            source_name=row.get("source_name") or "",
-                            normalized_name=normalized_name,
-                            towel_color=row.get("towel_color") or "",
-                        ),
-                        matched_player,
-                    ):
-                        player_id = matched_player.id
 
         resolved.append(
             {
@@ -729,10 +685,11 @@ def _resolve_lookup_player_ids(
                 "normalized_name": normalized_name,
                 "normalized_phone": normalized_phone,
                 "normalized_email": normalized_email,
+                "needs_review": decision.needs_review,
+                "identity_status": decision.status if player_id is None else "matched",
                 "matched_by_name": bool(
                     player_id is not None
-                    or any(key in roster_names for key in normalized_names)
-                    or (normalized_short_name in roster_short_names if normalized_short_name else False)
+                    or any(key in roster_names for key in normalized_names if len(key.split()) >= 2)
                 ),
             }
         )
@@ -1707,7 +1664,9 @@ def _build_checkin_snapshot(
                         if not label or not identity or identity in linked_identities:
                             continue
                         matches = players_by_identity.get(identity, [])
-                        if matches and matches[0].id is not None:
+                        if len(matches) > 1:
+                            continue
+                        if len(matches) == 1 and matches[0].id is not None:
                             resolved_id = matches[0].id
                         else:
                             created = Player(
@@ -1769,7 +1728,10 @@ def _build_checkin_snapshot(
                         side_player_times.append(checked_at)
                     lineup_slot = slot_by_team_player.get((team_id, pid)) if team_id else None
                     assigned_towel = towel_by_slot.get((team_id, lineup_slot)) if team_id and lineup_slot else None
-                    if assigned_towel is not None:
+                    if team_id and lineup_slot:
+                        towel_color = assigned_towel.get("towelColor") if assigned_towel else None
+                        report_url = assigned_towel.get("reportUrl") if assigned_towel else None
+                    elif assigned_towel is not None:
                         towel_color = assigned_towel.get("towelColor")
                         report_url = assigned_towel.get("reportUrl")
                     else:
@@ -2999,6 +2961,7 @@ def _propagate_player_attendance(
     version_id: int,
     player_id: int,
     checked_in: bool,
+    checked_in_at: Optional[datetime] = None,
 ) -> None:
     """One attendance record covers every team and match for this player."""
     links = session.exec(select(TeamPlayer).where(TeamPlayer.player_id == player_id)).all()
@@ -3006,7 +2969,7 @@ def _propagate_player_attendance(
     if not team_ids:
         return
     matches = session.exec(select(Match).where(Match.schedule_version_id == version_id)).all()
-    now = datetime.utcnow()
+    now = checked_in_at or datetime.utcnow()
     for match in matches:
         for side, team_id in (("A", match.team_a_id), ("B", match.team_b_id)):
             if team_id not in team_ids or match.id is None:
@@ -3109,13 +3072,14 @@ def set_player_checkin(
             player_id=payload.player_id,
         )
     row.team_id = team_id
+    attendance_at = row.checked_in_at if payload.checked_in and row.checked_in_at is not None else datetime.utcnow()
     row.checked_in = bool(payload.checked_in)
     if payload.checked_in:
         if row.checked_in_at is None:
-            row.checked_in_at = datetime.utcnow()
+            row.checked_in_at = attendance_at
     else:
         row.checked_in_at = None
-    row.updated_at = datetime.utcnow()
+    row.updated_at = attendance_at
     session.add(row)
     if payload.checked_in or all_matches:
         _propagate_player_attendance(
@@ -3124,6 +3088,7 @@ def set_player_checkin(
             version_id=payload.version_id,
             player_id=payload.player_id,
             checked_in=bool(payload.checked_in),
+            checked_in_at=attendance_at if payload.checked_in else None,
         )
     session.commit()
     session.refresh(match)
@@ -4514,6 +4479,7 @@ def finalize_match(
                 tournament_id,
                 match_id,
             )
+            dispatch_errors.append("Court progression did not finish after the score was saved.")
     elif management_mode != MODE_CHECKIN_MANAGEMENT and finalized_assignment and finalized_slot:
         court_num = finalized_slot.court_number
         court_slots = session.exec(
@@ -4786,6 +4752,7 @@ class NextPreviewPlayer(BaseModel):
     eligible: bool = False
     ineligible_reason: Optional[str] = None
     message: str = ""
+    lineup_slot: Optional[int] = None
 
 
 class NextPreviewCard(BaseModel):

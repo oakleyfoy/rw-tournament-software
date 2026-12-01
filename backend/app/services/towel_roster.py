@@ -77,9 +77,11 @@ def exact_person_name(value: Optional[str]) -> str:
     """
     text = (value or "").casefold().replace("’", "'").replace("`", "'")
     if "," in text:
-        head = text.split(",", 1)[0].strip()
-        if len(head.split()) >= 2:
-            text = head
+        segments = [part.strip() for part in text.split(",") if part.strip()]
+        if len(segments) >= 2 and len(segments[0].split()) == 1:
+            text = f"{segments[1]} {segments[0]}"
+        elif segments and len(segments[0].split()) >= 2:
+            text = segments[0]
     text = re.sub(r"[^a-z0-9'\- ]+", " ", text)
     return re.sub(r"\s+", " ", text).strip()
 
@@ -510,16 +512,22 @@ def _snapshot_players(import_row: Optional[TournamentImport]) -> list[tuple[str,
     return players
 
 
-def roster_verification_summary(session: Session, tournament_id: int) -> dict[str, object]:
-    """Counts for Check for RW-OS Changes. Never claims the roster matches while a player is missing."""
+def roster_verification_summary(
+    session: Session, tournament_id: int, *, repair: bool = True
+) -> dict[str, object]:
+    """Counts for Check for RW-OS Changes. Never claims the roster matches while a player is missing.
+
+    Repair runs only when staff apply. A preview counts the gap and leaves the roster alone.
+    """
     from app.services.rw_os_import import get_latest_import_for_tournament
 
     import_row = get_latest_import_for_tournament(session, tournament_id)
     snapshot_players = _snapshot_players(import_row)
     snapshot_teams = parse_teams(import_snapshot_teams(import_row)) if import_row is not None else []
-    from app.services.rw_os_roster_projection import repair_placeholder_partner_teams
+    if repair:
+        from app.services.rw_os_roster_projection import repair_placeholder_partner_teams
 
-    repair_placeholder_partner_teams(session, tournament_id, snapshot_teams)
+        repair_placeholder_partner_teams(session, tournament_id, snapshot_teams)
     teams = session.exec(
         select(Team).join(Event, Event.id == Team.event_id).where(Event.tournament_id == tournament_id)
     ).all()

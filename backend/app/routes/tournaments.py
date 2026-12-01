@@ -1594,13 +1594,10 @@ def duplicate_tournament(tournament_id: int, session: Session = Depends(get_sess
 
         # 4) Copy player/contact graph used by SMS/player targeting.
         player_id_map: dict[int, int] = {}
-        used_player_phones: set[str] = set()
         for player in source_players:
             if player.id is None:
                 continue
             candidate_phone = (player.phone_e164 or "").strip() or None
-            if candidate_phone and candidate_phone in used_player_phones:
-                candidate_phone = None
 
             cloned: Optional[Player] = None
             while True:
@@ -1635,8 +1632,6 @@ def duplicate_tournament(tournament_id: int, session: Session = Depends(get_sess
 
             if cloned is None:
                 raise HTTPException(status_code=500, detail="Failed to clone player row")
-            if candidate_phone:
-                used_player_phones.add(candidate_phone)
             player_id_map[player.id] = cloned.id  # type: ignore[index]
 
         for link in source_team_players:

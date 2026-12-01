@@ -163,34 +163,24 @@ def restores_compound_given_name(longer: str | None, shorter: str | None) -> boo
 
 
 def roster_names_match(slot_name: str | None, player_name: str | None) -> bool:
-    """Same person for a roster slot.
+    """Same person for associating a record.
 
-    The whole given name has to match. "Dee Dee Worley" is not "Dee Worley",
-    and "Mary Ann Smith" is not "Mary Smith". A single first name never matches
-    every player who has that first name.
+    A match needs the same given-name tokens and the same surname. A first
+    name, a last name, an initial, a dropped middle name, a shortened surname,
+    or a suffix by itself is not enough. "H. Borreca" is not "Heather Borreca",
+    "Mary Smith" is not "Mary Ann Smith", and "Heather Bor" is not "Heather
+    Borreca". Apostrophes and hyphens stay inside the token, so "O'Brien" is
+    not "OBrien" and "Mary-Jane" is not "Mary Jane".
     """
     slot = " ".join((slot_name or "").split())
     player = " ".join((player_name or "").split())
     if not slot or not player:
         return False
-    slot_key = " ".join(_norm_tokens(slot))
-    player_key = " ".join(_norm_tokens(player))
-    if slot_key and slot_key == player_key:
-        return True
     slot_given, slot_last = name_identity(slot)
     player_given, player_last = name_identity(player)
-    if slot_given and slot_given == player_given:
-        if slot_last and player_last:
-            return slot_last == player_last
-        return len(slot_given) >= 2
-    # "Mary Ann" is the given name of "Mary Ann Smith", not the surname Ann.
-    slot_flat = slot_given + ([slot_last] if slot_last else [])
-    player_flat = player_given + ([player_last] if player_last else [])
-    if len(slot_flat) >= 2 and slot_flat == player_given:
-        return True
-    if len(player_flat) >= 2 and player_flat == slot_given:
-        return True
-    return False
+    if not slot_given or not player_given or not slot_last or not player_last:
+        return False
+    return slot_given == player_given and slot_last == player_last
 
 
 def photo_name_for_slot(text_name: str | None, legal_name: str | None, linked_name: str | None) -> str:

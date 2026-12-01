@@ -82,6 +82,7 @@ class SmsAutomationEngine:
         self.send_match_finalized_texts(match)
 
     def preview_match_finalized_texts(self, match: Match, *, for_confirmation: bool = False) -> Dict[str, Any]:
+        self.session.info["sms_contact_review"] = []
         plan = self._match_finalized_sms_plan(
             match,
             ignore_automation_toggle=True,
@@ -127,6 +128,7 @@ class SmsAutomationEngine:
             "deduped": deduped,
             "redirected": redirected,
             "disabled_reason": plan["disabled_reason"],
+            "needs_review": list(self.session.info.get("sms_contact_review") or []),
         }
 
     def send_match_finalized_texts(

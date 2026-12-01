@@ -3554,6 +3554,7 @@ export interface NextPreviewPlayer {
   eligible: boolean
   ineligible_reason?: string | null
   message: string
+  lineup_slot?: number | null
 }
 
 export interface NextPreviewCard {
@@ -4903,6 +4904,15 @@ export interface SmsSendRequest {
   team_id?: number
 }
 
+export interface SmsReviewItem {
+  team_id: number | null
+  team_name: string | null
+  player_name: string | null
+  status: string
+  reason: string
+  slot?: number | null
+}
+
 export interface SmsSendResponse {
   total: number
   sent: number
@@ -4911,9 +4921,11 @@ export interface SmsSendResponse {
   skipped_consent: number
   skipped_dedupe: number
   skipped_test_mode: number
+  skipped_unverified?: number
   redirected?: number
   message_type: string
   results: SmsSendResult[]
+  needs_review?: SmsReviewItem[]
 }
 
 export interface SmsPreviewRecipient {
@@ -4930,6 +4942,7 @@ export interface SmsPreviewResponse {
   total_messages: number
   teams_without_phone: number
   recipients: SmsPreviewRecipient[]
+  needs_review?: SmsReviewItem[]
 }
 
 export type SmsDeliveryMode = 'live' | 'allowlist' | 'redirect'
@@ -5342,6 +5355,17 @@ export async function sendSmsTimeslot(
     `${API_BASE_URL}/tournaments/${tournamentId}/sms/timeslot`,
     { method: 'POST', body: JSON.stringify(payload) }
   )
+}
+
+export async function confirmSmsContact(
+  tournamentId: number,
+  body: { team_id: number; slot: number; phone: string },
+): Promise<{ player_id: number; player_name: string; status: string }> {
+  return fetchJson(`${API_BASE_URL}/tournaments/${tournamentId}/sms/contacts/confirm`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
 }
 
 export async function previewSmsBlast(

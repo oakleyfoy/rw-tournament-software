@@ -661,11 +661,11 @@ def refresh_import(
         diff["changed"] = True
     import_row.refresh_diff_json = json.dumps(diff)
     import_row.updated_at = datetime.utcnow()
-    # Check copies RW-OS onto Tournament Software: teams, partners, names, emails,
-    # cellphones, ratings, towels, and open TBD seats. It does not rebuild draws.
-    reconcile = apply or _needs_roster_repair(diff, drift)
+    # Preview stores the diff only. The snapshot hash and the live roster change
+    # when staff apply. A preview that wrote the hash made the next Check look
+    # unchanged. Check still returns this diff, so unapplied changes stay visible.
     roster_projection = None
-    if reconcile:
+    if apply:
         persist_snapshot(session, current, organization_slug=import_row.organization_slug, existing=import_row)
         roster_projection = getattr(import_row, "_last_roster_projection", None)
     else:
@@ -675,14 +675,12 @@ def refresh_import(
     from app.services.towel_roster import roster_verification_summary
 
     session.info["placeholder_partner_repairs"] = 0
-    roster_summary = roster_verification_summary(session, import_row.tournament_id)
-    if int(session.info.get("placeholder_partner_repairs") or 0):
-        reconcile = True
+    roster_summary = roster_verification_summary(session, import_row.tournament_id, repair=bool(apply))
     session.commit()
     return {
         "diff": diff,
-        "applied": reconcile,
-        "current": current if not reconcile else None,
+        "applied": bool(apply),
+        "current": current if not apply else None,
         "import": serialize_import(import_row),
         "rosterProjection": roster_projection,
         "rosterSummary": roster_summary,

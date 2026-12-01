@@ -39,6 +39,59 @@ def normalize_player_phone(value: Optional[str]) -> Optional[str]:
         return digits or None
 
 
+def _names_from_source(source: Optional[str]) -> tuple[str, str]:
+    text = (source or "").strip()
+    if not text:
+        return ("", "")
+    if "/" in text:
+        parts = [part.strip() for part in text.split("/") if part.strip()]
+    elif "&" in text:
+        parts = [part.strip() for part in text.split("&") if part.strip()]
+    else:
+        parts = [text]
+    if len(parts) == 1:
+        return (parts[0], "")
+    return (parts[0], parts[1])
+
+
+def identity_slot_name(team: Team, slot: int) -> str:
+    """Full name used to confirm a slot. A surname beats a first-name display label."""
+    from app.services.recipient_decision import slot_identity_name
+
+    return slot_identity_name(getattr(team, "name", None), getattr(team, "display_name", None), slot)
+
+
+def classify_text_recipient(
+    *,
+    identity_name: str,
+    slot_phone: Optional[str],
+    player: Optional[Player],
+    rwos_name: Optional[str],
+    rwos_phone: Optional[str],
+    slot_rw_id: Optional[str] = None,
+    rwos_rw_id: Optional[str] = None,
+) -> tuple[str, Optional[str], str]:
+    """Use the shared recipient decision. An RW id is checked before the label."""
+    from app.services.recipient_decision import decide_recipient
+
+    player_name = ""
+    player_phone = None
+    if player is not None:
+        player_name = player.full_name or player.display_name or ""
+        player_phone = player.phone_e164
+    return decide_recipient(
+        identity_name=identity_name,
+        slot_phone=slot_phone,
+        player_name=player_name,
+        player_phone=player_phone,
+        staff_confirmed=False,
+        rwos_name=rwos_name,
+        rwos_phone=rwos_phone,
+        slot_rw_id=slot_rw_id,
+        rwos_rw_id=rwos_rw_id,
+    )
+
+
 def _team_slot_names(team: Team) -> tuple[str, str]:
     source = (getattr(team, "display_name", None) or "").strip() or (getattr(team, "name", None) or "").strip()
     if not source:
@@ -120,42 +173,9 @@ def resolve_roster_player_for_slot(
     copied one Heather/Lisa/John phone onto every team with that first name.
     """
     del links, team_id
-    wanted_phone = normalize_player_phone(slot_phone)
-    wanted_email = normalize_email(slot_email)
-    player_list = [player for player in players if player.id is not None]
+    from app.services.recipient_decision import select_slot_player
 
-    if wanted_email:
-        email_matches = [player for player in player_list if normalize_email(player.email) == wanted_email]
-        if len(email_matches) == 1:
-            return email_matches[0]
-        for player in email_matches:
-            if player_names_match(slot_name, player.display_name or "") or player_names_match(
-                slot_name, player.full_name or ""
-            ):
-                return player
-        if email_matches:
-            return email_matches[0]
-
-    if wanted_phone:
-        phone_matches = [player for player in player_list if player.phone_e164 == wanted_phone]
-        for player in phone_matches:
-            player_name = _player_name_key(player)
-            if (
-                not player_name
-                or player_names_match(slot_name, player.display_name or player.full_name or "")
-                or (player.full_name or "").startswith("Unknown (")
-            ):
-                return player
-
-    name_matches = [
-        player
-        for player in player_list
-        if player_names_match(slot_name, player.display_name or "")
-        or player_names_match(slot_name, player.full_name or "")
-    ]
-    if len(name_matches) == 1:
-        return name_matches[0]
-    return None
+    return select_slot_player(players, slot_name, slot_phone, slot_email)
 
 
 def restore_team_phones_from_slot_emails(session: Session, tournament_id: int) -> int:
@@ -168,19 +188,25 @@ def restore_team_phones_from_slot_emails(session: Session, tournament_id: int) -
         return 0
     teams = session.exec(select(Team).where(Team.event_id.in_(event_ids))).all()  # type: ignore
     players = session.exec(select(Player).where(Player.tournament_id == tournament_id)).all()
-    players_by_email: dict[str, Player] = {}
-    for player in players:
-        email = normalize_email(player.email)
-        if email and player.phone_e164 and email not in players_by_email:
-            players_by_email[email] = player
+    from app.services.player_identity import index_by_contact
+
+    players_by_email = index_by_contact(players, "email")
 
     restored = 0
     for team in teams:
+        names = _team_slot_names(team)
         for slot in (1, 2):
             email = _team_slot_email(team, slot)
-            player = players_by_email.get(email or "")
-            if player is None or not player.phone_e164:
+            owners = [player for player in players_by_email.get(email or "", []) if player.phone_e164]
+            named = [
+                player
+                for player in owners
+                if player_names_match(names[slot - 1], player.full_name or "")
+                or player_names_match(names[slot - 1], player.display_name or "")
+            ]
+            if len(named) != 1:
                 continue
+            player = named[0]
             current = _team_slot_phone(team, slot)
             if current == player.phone_e164:
                 continue
@@ -216,11 +242,12 @@ def slot_for_player_on_team(team: Team, player: Optional[Player], lineup_slot: O
     name_matches: list[int] = []
     for slot in (1, 2):
         email = _team_slot_email(team, slot)
-        if email and normalize_email(player.email) == email:
-            return slot
-        if player_names_match(names[slot - 1], player.full_name or "") or player_names_match(
+        name_agrees = player_names_match(names[slot - 1], player.full_name or "") or player_names_match(
             names[slot - 1], player.display_name or ""
-        ):
+        )
+        if email and normalize_email(player.email) == email and name_agrees:
+            return slot
+        if name_agrees:
             name_matches.append(slot)
     if len(name_matches) == 1:
         return name_matches[0]
@@ -279,6 +306,74 @@ def authoritative_phone_for_player(
         if phone:
             return phone
     return normalize_player_phone(player.phone_e164)
+
+
+def confirm_slot_contact(
+    session: Session,
+    tournament_id: int,
+    team: Team,
+    slot: int,
+    phone: str,
+) -> Player:
+    """Staff correction. The slot must already have a full name.
+
+    The saved number is written on that player and on the same team slot.
+    A different player who only shares a first name is left alone.
+    """
+    from datetime import datetime, timezone
+
+    from app.services.person_names import roster_names_match
+
+    legal = identity_slot_name(team, slot)
+    if not roster_names_match(legal, legal):
+        raise ValueError("This slot needs a full name before a phone can be confirmed.")
+    normalized = normalize_player_phone(phone)
+    if not normalized:
+        raise ValueError("Enter a valid phone number.")
+    players = list(session.exec(select(Player).where(Player.tournament_id == tournament_id)).all())
+    matches = [
+        person
+        for person in players
+        if roster_names_match(legal, person.full_name or "")
+        or roster_names_match(legal, person.display_name or "")
+    ]
+    if len(matches) > 1:
+        raise ValueError("More than one player has this full name. Review the roster before confirming a phone.")
+    if matches:
+        player = matches[0]
+    else:
+        player = Player(
+            tournament_id=tournament_id,
+            full_name=legal,
+            display_name=legal,
+            sms_consent_status="unknown",
+        )
+        session.add(player)
+        session.flush()
+    player.phone_e164 = normalized
+    if not player.full_name:
+        player.full_name = legal
+    player.updated_at = datetime.now(timezone.utc)
+    session.add(player)
+    if slot == 1:
+        team.player1_cellphone = normalized
+        team.p1_cell = normalized
+    else:
+        team.player2_cellphone = normalized
+        team.p2_cell = normalized
+    session.add(team)
+    if team.id is not None and player.id is not None:
+        existing = session.exec(
+            select(TeamPlayer).where(TeamPlayer.team_id == team.id, TeamPlayer.player_id == player.id)
+        ).first()
+        if existing is None:
+            session.add(TeamPlayer(team_id=team.id, player_id=player.id, lineup_slot=slot, role="player"))
+        elif existing.lineup_slot != slot:
+            existing.lineup_slot = slot
+            session.add(existing)
+    session.info.pop("sms_roster_bundle", None)
+    session.info.pop("sms_rwos_contacts", None)
+    return player
 
 
 def snapshot_team_slots(team: Team) -> list[TeamSlotSnapshot]:
@@ -390,12 +485,10 @@ def current_roster_contacts(session: Session, tournament_id: int) -> list[dict[s
         return []
     teams = session.exec(select(Team).where(Team.event_id.in_(list(event_map.keys())))).all()  # type: ignore[arg-type]
     contacts: list[dict[str, Optional[str]]] = []
-    seen: set[str] = set()
     for team in teams:
         for slot_snap in snapshot_team_slots(team):
-            if not slot_snap.phone or slot_snap.phone in seen:
+            if not slot_snap.phone:
                 continue
-            seen.add(slot_snap.phone)
             event = event_map.get(team.event_id)
             contacts.append(
                 {
@@ -441,7 +534,20 @@ def preview_text_list_roster_sync(
         .order_by(SmsPhoneListMember.id.asc())
     ).all()
     roster = current_roster_contacts(session, tournament_id)
-    roster_by_phone = {row["phone"]: row for row in roster if row.get("phone")}
+    roster_by_phone: dict[str, dict] = {}
+    shared_contacts: list[dict] = []
+    for row in roster:
+        phone = row.get("phone")
+        if not phone:
+            continue
+        existing = roster_by_phone.get(phone)
+        if existing is None:
+            roster_by_phone[phone] = row
+            continue
+        if existing.get("name") != row.get("name"):
+            shared_contacts.append(
+                {"phone": phone, "names": [existing.get("name"), row.get("name")], "needs_review": True}
+            )
     member_by_phone: dict[str, SmsPhoneListMember] = {}
     for member in members:
         phone = normalize_player_phone(member.phone_number)
@@ -483,6 +589,7 @@ def preview_text_list_roster_sync(
         "add": add_rows,
         "remove": remove_rows,
         "unchanged_count": max(unchanged_count, 0),
+        "shared_contacts": shared_contacts,
     }
 
 

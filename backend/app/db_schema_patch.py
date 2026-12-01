@@ -413,6 +413,55 @@ def ensure_sms_log_columns(engine: Engine) -> None:
         logger.warning(f"Failed to ensure sms_log columns (this is OK if table doesn't exist yet): {e}")
 
 
+def ensure_shared_player_contacts(engine: Engine) -> None:
+    """A phone number can belong to more than one player in the same tournament.
+
+    Older databases kept a unique constraint on tournament_id + phone_e164.
+    That constraint dropped the second person's phone during a copy. The
+    replacement index is not unique.
+
+    This drops only that index. It does not delete, merge, or edit player
+    rows, phones, emails, team links, photographs, notes, or towel rows.
+
+    Backup, while the service is still on the old release:
+        sqlite3 /data/tournament.db ".backup /data/tournament-pre-identity.db"
+    That is a consistent snapshot. Do not copy the live file with cp.
+
+    Rollback of the index, after the tournament has kept playing: do not
+    restore the backup file. Restoring it would discard scores, check-ins,
+    and texts recorded after the deploy. Instead run, only when no two
+    players in one tournament share a phone:
+        CREATE UNIQUE INDEX uq_player_tournament_phone
+        ON player (tournament_id, phone_e164);
+    If any shared phones have been saved, leave the non-unique index in
+    place. Recreating the unique index would fail or force a number to be
+    cleared.
+    """
+    try:
+        if _is_sqlite(engine):
+            with engine.begin() as conn:
+                conn.execute(text("DROP INDEX IF EXISTS uq_player_tournament_phone"))
+                conn.execute(
+                    text(
+                        "CREATE INDEX IF NOT EXISTS ix_player_tournament_phone "
+                        "ON player (tournament_id, phone_e164)"
+                    )
+                )
+            return
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE player DROP CONSTRAINT IF EXISTS uq_player_tournament_phone"))
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_player_tournament_phone "
+                    "ON player (tournament_id, phone_e164)"
+                )
+            )
+    except Exception as exc:
+        import logging
+
+        logging.getLogger(__name__).warning("Failed to allow shared player phones: %s", exc)
+
+
 def ensure_player_note_columns(engine: Engine) -> None:
     """Add note edit history columns on databases created before notes could be edited."""
     try:

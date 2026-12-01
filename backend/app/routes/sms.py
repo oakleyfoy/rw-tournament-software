@@ -90,9 +90,11 @@ class SmsSendResponse(BaseModel):
     skipped_consent: int = 0
     skipped_dedupe: int = 0
     skipped_test_mode: int = 0
+    skipped_unverified: int = 0
     redirected: int = 0
     message_type: str
     results: List[SmsSendResult]
+    needs_review: list = []
 
 
 class SmsPreviewRecipient(BaseModel):
@@ -106,6 +108,17 @@ class SmsPreviewRecipient(BaseModel):
     message: str
 
 
+class SmsReviewItem(BaseModel):
+    """A slot that was not texted because its number is not confirmed."""
+
+    team_id: Optional[int] = None
+    team_name: Optional[str] = None
+    player_name: Optional[str] = None
+    status: str
+    reason: str
+    slot: Optional[int] = None
+
+
 class SmsPreviewResponse(BaseModel):
     """Dry-run preview of a send operation."""
 
@@ -113,6 +126,7 @@ class SmsPreviewResponse(BaseModel):
     total_messages: int
     teams_without_phone: int
     recipients: List[SmsPreviewRecipient]
+    needs_review: List[SmsReviewItem] = []
 
 
 class SmsPhoneListMemberResponse(BaseModel):
@@ -260,6 +274,20 @@ class SmsSendRequest(BaseModel):
     message: str
     dedupe_key: Optional[str] = None
     team_id: Optional[int] = None
+
+
+class SmsContactConfirmRequest(BaseModel):
+    """Staff correction for one team slot."""
+
+    team_id: int
+    slot: int
+    phone: str
+
+
+class SmsContactConfirmResponse(BaseModel):
+    player_id: int
+    player_name: str
+    status: str
 
 
 class SmsTimeslotRequest(BaseModel):
@@ -898,25 +926,17 @@ def _team_slot_phone(team: Team, slot: int) -> Optional[str]:
 
 
 def _team_player_names(team: Team) -> tuple[str, str]:
-    source = (getattr(team, "display_name", None) or "").strip() or (getattr(team, "name", None) or "").strip()
-    if not source:
-        fallback = f"Team {getattr(team, 'id', 'Unknown')}"
-        return (f"{fallback} Player 1", f"{fallback} Player 2")
+    """Full names from the team. A first-name display label is not the identity."""
+    from app.services.recipient_decision import slot_identity_name
 
-    if "/" in source:
-        parts = [p.strip() for p in source.split("/") if p.strip()]
-    elif "&" in source:
-        parts = [p.strip() for p in source.split("&") if p.strip()]
-    else:
-        parts = [source]
-
-    if len(parts) == 1:
-        p1 = parts[0]
-        p2 = f"{parts[0]} (P2)"
-    else:
-        p1 = parts[0]
-        p2 = parts[1]
-    return (p1, p2)
+    legal = getattr(team, "name", None)
+    display = getattr(team, "display_name", None)
+    left = slot_identity_name(legal, display, 1)
+    right = slot_identity_name(legal, display, 2)
+    if left or right:
+        return (left, right)
+    fallback = f"Team {getattr(team, 'id', 'Unknown')}"
+    return (f"{fallback} Player 1", f"{fallback} Player 2")
 
 
 _BRACKET_DIVISION_CODES = {
@@ -1172,10 +1192,13 @@ def _sync_players_and_team_links_from_team_slots(
             "links_removed": 0,
             "slots_checked": 0,
             "already_correct": 0,
+            "ambiguous_contacts": 0,
         }
 
     players = session.exec(select(Player).where(Player.tournament_id == tournament_id)).all()
-    players_by_phone: dict[str, Player] = {p.phone_e164: p for p in players if p.phone_e164}
+    from app.services.player_identity import index_by_contact
+
+    players_by_phone = index_by_contact(players, "phone_e164")
 
     team_ids = [t.id for t in team_rows if t.id is not None]
     links = session.exec(
@@ -1194,6 +1217,7 @@ def _sync_players_and_team_links_from_team_slots(
         "links_removed": 0,
         "slots_checked": 0,
         "already_correct": 0,
+        "ambiguous_contacts": 0,
     }
 
     for team in team_rows:
@@ -1217,8 +1241,21 @@ def _sync_players_and_team_links_from_team_slots(
                 slot_phone=phone_e164,
                 slot_email=_team_slot_email(team, slot),
             )
-            if player is None and phone_e164:
-                player = players_by_phone.get(phone_e164)
+            owners = players_by_phone.get(phone_e164 or "", [])
+            if player is None and owners:
+                from app.services.person_names import roster_names_match
+
+                named = [
+                    owner
+                    for owner in owners
+                    if roster_names_match(player_name, owner.full_name)
+                    or roster_names_match(player_name, owner.display_name)
+                ]
+                if len(named) == 1:
+                    player = named[0]
+                elif named or not roster_names_match(player_name, player_name):
+                    stats["ambiguous_contacts"] += 1
+                    continue
             if player is None:
                 if not phone_e164:
                     continue
@@ -1235,7 +1272,7 @@ def _sync_players_and_team_links_from_team_slots(
                 session.add(player)
                 session.flush()
                 players.append(player)
-                players_by_phone[phone_e164] = player
+                players_by_phone.setdefault(phone_e164, []).append(player)
                 stats["players_created"] += 1
             else:
                 updated = False
@@ -1373,11 +1410,27 @@ def _team_targets_from_player_contacts(
         ),
     )
 
+    from app.services.person_names import roster_names_match
+    from app.services.player_roster_sync import identity_slot_name
+
     targets: List[dict] = []
     seen_phones: set[str] = set()
     for link in ordered_links:
         player = player_by_id.get(link.player_id)
         if not player or not player.phone_e164:
+            continue
+        slot = int(link.lineup_slot or 0)
+        identity_name = identity_slot_name(team, slot) if slot in (1, 2) else ""
+        player_name = player.full_name or player.display_name or ""
+        if not roster_names_match(identity_name, player_name):
+            _remember_contact_review(
+                session,
+                team,
+                identity_name or player_name,
+                "unverified",
+                "Linked player is not confirmed by a full name.",
+                slot if slot in (1, 2) else None,
+            )
             continue
         try:
             phone = format_e164(player.phone_e164)
@@ -1406,23 +1459,13 @@ def _team_sms_targets(
     player_contacts_only: bool,
 ) -> List[dict]:
     roster_targets = _team_targets_from_current_roster(session, tournament_id, team)
+    if player_contacts_only:
+        roster_targets = [target for target in roster_targets if target.get("player_id")]
     if roster_targets:
         return roster_targets
     if player_contacts_only:
         return _team_targets_from_player_contacts(session, tournament_id, team)
-
-    targets: List[dict] = []
-    for phone in get_team_phone_numbers(team):
-        targets.append(
-            {
-                "phone": phone,
-                "team_id": team.id,
-                "team_name": team.name,
-                "player_id": None,
-                "player_name": None,
-            }
-        )
-    return targets
+    return []
 
 
 def _clear_sms_roster_cache(session: Session) -> None:
@@ -1452,6 +1495,58 @@ def _tournament_roster_bundle(session: Session, tournament_id: int) -> tuple[lis
     return bundle
 
 
+def _rwos_slot_contacts(session: Session, tournament_id: int) -> dict[str, tuple]:
+    """Authoritative RW-OS name and phone for each team key and slot. Empty when no snapshot is stored."""
+    cached = session.info.get("sms_rwos_contacts")
+    if cached is not None and cached[0] == tournament_id:
+        return cached[1]
+    contacts: dict[str, tuple] = {}
+    try:
+        from app.services.rw_os_import import (
+            get_latest_import_for_tournament,
+            import_snapshot_teams,
+            parse_teams,
+        )
+
+        row = get_latest_import_for_tournament(session, tournament_id)
+        if row is not None:
+            for team in parse_teams(import_snapshot_teams(row)):
+                contacts[team.team_key] = (
+                    team.player1.name,
+                    team.player1.cellphone,
+                    team.player1.rw_id,
+                    team.player2.name,
+                    team.player2.cellphone,
+                    team.player2.rw_id,
+                )
+    except Exception:
+        contacts = {}
+    session.info["sms_rwos_contacts"] = (tournament_id, contacts)
+    return contacts
+
+
+def _remember_contact_review(
+    session: Session,
+    team: Team,
+    player_name: str,
+    status: str,
+    reason: str,
+    slot: int | None = None,
+) -> None:
+    if not reason:
+        return
+    session.info.setdefault("sms_contact_review", []).append(
+        {
+            "team_id": team.id,
+            "team_name": team.name,
+            "player_name": player_name,
+            "status": status,
+            "reason": reason,
+            "slot": slot,
+        }
+    )
+
+
 def _team_targets_from_current_roster(
     session: Session,
     tournament_id: int,
@@ -1459,35 +1554,45 @@ def _team_targets_from_current_roster(
 ) -> List[dict]:
     if team.id is None:
         return []
-    from app.services.player_roster_sync import resolve_roster_player_for_slot
+    from app.services.player_roster_sync import (
+        classify_text_recipient,
+        identity_slot_name,
+        resolve_roster_player_for_slot,
+    )
 
     players, links = _tournament_roster_bundle(session, tournament_id)
-    p1_name, p2_name = _team_player_names(team)
+    rwos = _rwos_slot_contacts(session, tournament_id).get(getattr(team, "source_team_key", None) or "")
     targets: List[dict] = []
     seen_phones: set[str] = set()
-    for slot, player_name in ((1, p1_name), (2, p2_name)):
+    for slot in (1, 2):
+        identity_name = identity_slot_name(team, slot)
         slot_phone = _team_slot_phone(team, slot)
         player = resolve_roster_player_for_slot(
             players=players,
             links=links,
             team_id=team.id,
-            slot_name=player_name,
+            slot_name=identity_name,
             slot_phone=slot_phone,
             slot_email=_team_slot_email(team, slot),
         )
-        phone = slot_phone
-        player_id = None
-        player_label = player_name
-        if player is not None and player.phone_e164:
-            try:
-                player_phone = format_e164(str(player.phone_e164))
-            except (TypeError, ValueError):
-                player_phone = None
-            if player_phone and (phone is None or player_phone == phone):
-                phone = player_phone
-                player_id = player.id
-                player_label = player.display_name or player.full_name or player_name
-        if not phone or phone in seen_phones:
+        rwos_name = rwos[0] if rwos and slot == 1 else rwos[3] if rwos else None
+        rwos_phone = rwos[1] if rwos and slot == 1 else rwos[4] if rwos else None
+        rwos_rw_id = rwos[2] if rwos and slot == 1 else rwos[5] if rwos else None
+        slot_rw_id = getattr(team, "player1_rw_id", None) if slot == 1 else getattr(team, "player2_rw_id", None)
+        status, phone, reason = classify_text_recipient(
+            identity_name=identity_name,
+            slot_phone=slot_phone,
+            player=player,
+            rwos_name=rwos_name,
+            rwos_phone=rwos_phone,
+            slot_rw_id=slot_rw_id,
+            rwos_rw_id=rwos_rw_id,
+        )
+        if status in {"unverified", "conflict"} and reason:
+            _remember_contact_review(session, team, identity_name or (player.full_name if player else ""), status, reason, slot)
+        if status not in {"verified", "present"} or not phone:
+            continue
+        if phone in seen_phones:
             continue
         seen_phones.add(phone)
         targets.append(
@@ -1495,8 +1600,8 @@ def _team_targets_from_current_roster(
                 "phone": phone,
                 "team_id": team.id,
                 "team_name": team.name,
-                "player_id": player_id,
-                "player_name": player_label,
+                "player_id": player.id if player is not None else None,
+                "player_name": (player.full_name if player is not None and player.full_name else identity_name),
             }
         )
     return targets
@@ -1587,6 +1692,7 @@ def _send_to_phone_targets(
     trigger: str = "manual",
     dedupe_key: Optional[str] = None,
     skipped_no_phone: int = 0,
+    skipped_unverified: int = 0,
     status_callback_base_url: Optional[str] = None,
     send_sms: Optional[Callable[..., dict]] = None,
     sent_by_user_id: Optional[int] = None,
@@ -1902,9 +2008,11 @@ def _send_to_phone_targets(
         skipped_consent=skipped_consent_count,
         skipped_dedupe=skipped_dedupe_count,
         skipped_test_mode=skipped_test_mode_count,
+        skipped_unverified=skipped_unverified,
         redirected=redirected_count,
         message_type=message_type,
         results=results,
+        needs_review=list(session.info.get("sms_contact_review") or []),
     )
 
 
@@ -1922,6 +2030,8 @@ def _send_to_teams(
     player_contacts_only = _player_contacts_only_enabled(session, tournament_id)
     targets: List[dict] = []
     skipped_no_phone = 0
+    skipped_unverified = 0
+    session.info["sms_contact_review"] = []
     for team in teams:
         team_targets = _team_sms_targets(
             session=session,
@@ -1930,7 +2040,10 @@ def _send_to_teams(
             player_contacts_only=player_contacts_only,
         )
         if not team_targets:
-            skipped_no_phone += 1
+            if any(item.get("team_id") == team.id for item in session.info.get("sms_contact_review") or []):
+                skipped_unverified += 1
+            else:
+                skipped_no_phone += 1
             continue
         targets.extend(team_targets)
 
@@ -1943,6 +2056,7 @@ def _send_to_teams(
         trigger=trigger,
         dedupe_key=dedupe_key,
         skipped_no_phone=skipped_no_phone,
+        skipped_unverified=skipped_unverified,
         status_callback_base_url=status_callback_base_url,
     )
 
@@ -2020,6 +2134,7 @@ def _preview_for_teams(
     recipients = []
     teams_without = 0
     total_messages = 0
+    session.info["sms_contact_review"] = []
     for team in teams:
         team_targets = _team_sms_targets(
             session=session,
@@ -2046,6 +2161,7 @@ def _preview_for_teams(
         total_messages=total_messages,
         teams_without_phone=teams_without,
         recipients=recipients,
+        needs_review=[SmsReviewItem(**item) for item in session.info.get("sms_contact_review") or []],
     )
 
 
@@ -3113,22 +3229,49 @@ def send_player_text(
     player = session.get(Player, player_id)
     if not player or player.tournament_id != tournament_id:
         raise HTTPException(404, f"Player {player_id} not found in tournament")
-    from app.services.player_roster_sync import authoritative_phone_for_player
-
-    resolved = authoritative_phone_for_player(session, tournament_id, player, body.team_id)
-    if not resolved:
-        raise HTTPException(400, "Player has no cellphone on the registered team")
-
-    try:
-        phone = format_e164(resolved)
-    except ValueError as exc:
-        raise HTTPException(400, f"Player phone is invalid: {exc}")
+    session.info["sms_contact_review"] = []
+    status, phone, reason, team, slot = _review_direct_player(session, tournament_id, player, body.team_id)
+    if status not in {"verified", "present"} or not phone:
+        if reason:
+            session.info["sms_contact_review"].append(
+                {
+                    "team_id": team.id if team is not None else None,
+                    "team_name": team.name if team is not None else None,
+                    "player_name": player.full_name,
+                    "status": status,
+                    "reason": reason,
+                    "slot": slot,
+                }
+            )
+        return SmsSendResponse(
+            total=0,
+            sent=0,
+            failed=0,
+            skipped_no_phone=0 if reason else 1,
+            skipped_consent=0,
+            skipped_dedupe=0,
+            skipped_test_mode=0,
+            skipped_unverified=1 if reason else 0,
+            message_type="player_direct",
+            results=[
+                SmsSendResult(
+                    phone="",
+                    team_id=team.id if team is not None else None,
+                    team_name=team.name if team is not None else None,
+                    player_id=player.id,
+                    player_name=player.full_name,
+                    status="needs_review",
+                    error=reason or "Player has no confirmed cellphone",
+                )
+            ],
+            needs_review=list(session.info.get("sms_contact_review") or []),
+        )
 
     targets = [
         {
             "phone": phone,
-            "team_id": None,
-            "team_name": None,
+            "team_id": team.id if team is not None else None,
+            "team_name": team.name if team is not None else None,
             "player_id": player.id,
             "player_name": player.display_name or player.full_name,
         }
@@ -3145,6 +3288,38 @@ def send_player_text(
         skipped_no_phone=0,
         status_callback_base_url=str(request.base_url),
         sent_by_user_id=staff.id if staff is not None else None,
+    )
+
+
+@router.post("/contacts/confirm", response_model=SmsContactConfirmResponse)
+def confirm_sms_contact(
+    tournament_id: int,
+    body: SmsContactConfirmRequest,
+    session: Session = Depends(get_session),
+):
+    """Save a staff-confirmed phone on the named player and the same team slot."""
+    _get_tournament_or_404(session, tournament_id)
+    if body.slot not in (1, 2):
+        raise HTTPException(400, "Choose player 1 or player 2.")
+    team = session.get(Team, body.team_id)
+    if team is None:
+        raise HTTPException(404, "Team not found")
+    event = session.get(Event, team.event_id)
+    if event is None or event.tournament_id != tournament_id:
+        raise HTTPException(404, "Team not found in this tournament")
+    from app.services.player_roster_sync import confirm_slot_contact
+
+    try:
+        player = confirm_slot_contact(session, tournament_id, team, body.slot, body.phone)
+        session.commit()
+        session.refresh(player)
+    except ValueError as exc:
+        session.rollback()
+        raise HTTPException(400, str(exc)) from exc
+    return SmsContactConfirmResponse(
+        player_id=player.id or 0,
+        player_name=player.full_name,
+        status="verified",
     )
 
 
@@ -3169,7 +3344,8 @@ def send_team_text(
         team=team,
         player_contacts_only=player_contacts_only,
     )
-    if not team_targets:
+    review = list(session.info.get("sms_contact_review") or [])
+    if not team_targets and (player_contacts_only or not review):
         detail = (
             f"Team '{team.name}' has no player-linked contacts on file"
             if player_contacts_only
@@ -3440,6 +3616,74 @@ def preview_event_division(
     )
 
 
+def _review_direct_player(
+    session: Session,
+    tournament_id: int,
+    player: Player,
+    team_id: Optional[int],
+) -> tuple[str, Optional[str], str, Optional[Team], Optional[int]]:
+    """Classify one player the same way a team text does. Returns status, phone, reason, team, slot."""
+    from app.services.player_roster_sync import classify_text_recipient, identity_slot_name, slot_for_player_on_team
+
+    events = session.exec(select(Event).where(Event.tournament_id == tournament_id)).all()
+    event_ids = [event.id for event in events if event.id is not None]
+    teams = (
+        session.exec(select(Team).where(Team.event_id.in_(event_ids))).all()  # type: ignore[attr-defined]
+        if event_ids
+        else []
+    )
+    team_map = {team.id: team for team in teams if team.id is not None}
+    links = session.exec(select(TeamPlayer).where(TeamPlayer.player_id == player.id)).all() if player.id else []
+    ordered = sorted(
+        links,
+        key=lambda link: (0 if team_id is not None and link.team_id == team_id else 1, link.lineup_slot or 9, link.id or 0),
+    )
+    rwos_all = _rwos_slot_contacts(session, tournament_id)
+    from app.services.person_names import roster_names_match
+    from app.services.player_roster_sync import normalize_player_phone
+
+    own_phone = normalize_player_phone(player.phone_e164)
+    if not ordered and own_phone and roster_names_match(player.full_name or "", player.full_name or ""):
+        return ("verified", own_phone, "", None, None)
+    last: tuple[str, Optional[str], str, Optional[Team], Optional[int]] = (
+        "unverified",
+        None,
+        "This player is not linked to a confirmed team slot.",
+        None,
+        None,
+    )
+    for link in ordered:
+        team = team_map.get(link.team_id)
+        if team is None:
+            continue
+        if team_id is not None and link.team_id != team_id:
+            continue
+        slot = int(link.lineup_slot or 0)
+        if slot not in (1, 2):
+            slot = slot_for_player_on_team(team, player, None)
+        if slot not in (1, 2):
+            continue
+        identity_name = identity_slot_name(team, slot)
+        rwos = rwos_all.get(getattr(team, "source_team_key", None) or "")
+        rwos_name = rwos[0] if rwos and slot == 1 else rwos[3] if rwos else None
+        rwos_phone = rwos[1] if rwos and slot == 1 else rwos[4] if rwos else None
+        rwos_rw_id = rwos[2] if rwos and slot == 1 else rwos[5] if rwos else None
+        slot_rw_id = team.player1_rw_id if slot == 1 else team.player2_rw_id
+        status, phone, reason = classify_text_recipient(
+            identity_name=identity_name,
+            slot_phone=_team_slot_phone(team, slot),
+            player=player,
+            rwos_name=rwos_name,
+            rwos_phone=rwos_phone,
+            slot_rw_id=slot_rw_id,
+            rwos_rw_id=rwos_rw_id,
+        )
+        last = (status, phone, reason, team, slot)
+        if status in {"verified", "present"} and phone:
+            return last
+    return last
+
+
 @router.post("/preview/player/{player_id}", response_model=SmsPreviewResponse)
 def preview_player(
     tournament_id: int,
@@ -3453,31 +3697,38 @@ def preview_player(
     if not player or player.tournament_id != tournament_id:
         raise HTTPException(404, f"Player {player_id} not found in tournament")
 
-    phones: List[str] = []
-    if player.phone_e164:
-        try:
-            phones.append(format_e164(player.phone_e164))
-        except ValueError:
-            phones = []
-
+    session.info["sms_contact_review"] = []
+    status, phone, reason, team, slot = _review_direct_player(session, tournament_id, player, body.team_id)
     recipients = []
-    if phones:
+    if status in {"verified", "present"} and phone:
         recipients.append(
             SmsPreviewRecipient(
-                team_id=None,
-                team_name=None,
+                team_id=team.id if team is not None else None,
+                team_name=team.name if team is not None else None,
                 player_id=player.id,
                 player_name=player.display_name or player.full_name,
-                phones=phones,
+                phones=[phone],
                 message=body.message,
             )
+        )
+    elif reason:
+        session.info["sms_contact_review"].append(
+            {
+                "team_id": team.id if team is not None else None,
+                "team_name": team.name if team is not None else None,
+                "player_name": player.full_name,
+                "status": status,
+                "reason": reason,
+                "slot": slot,
+            }
         )
 
     return SmsPreviewResponse(
         total_teams=1,
-        total_messages=len(phones),
-        teams_without_phone=0 if phones else 1,
+        total_messages=len(recipients),
+        teams_without_phone=0 if recipients else 1,
         recipients=recipients,
+        needs_review=[SmsReviewItem(**item) for item in session.info.get("sms_contact_review") or []],
     )
 
 

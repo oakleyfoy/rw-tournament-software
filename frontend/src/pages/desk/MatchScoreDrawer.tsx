@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
-import { deskPreviewNextMatches, type DeskMatchItem, type NextPreviewCard, type NextPreviewResponse } from '../../api/client'
+import { confirmSmsContact, deskPreviewNextMatches, type DeskMatchItem, type NextPreviewCard, type NextPreviewResponse } from '../../api/client'
 import { TeamPhotoThumb } from '../../components/TeamPhotoThumb'
 import MatchTextDialog, { type MatchTextPlayer, type MatchTextResult } from './MatchTextDialog'
 
@@ -112,6 +112,7 @@ export default function MatchScoreDrawer({
   const [adminOpen, setAdminOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [holdForTexts, setHoldForTexts] = useState(false)
+  const [contactRevision, setContactRevision] = useState(0)
   const [localNotice, setLocalNotice] = useState<string | null>(null)
   const [resultKind, setResultKind] = useState<'normal' | 'default' | 'retired'>('normal')
   const approvedKey = useRef<string>('')
@@ -159,7 +160,7 @@ export default function MatchScoreDrawer({
         if (!cancel) setPreview(null)
       })
     return () => { cancel = true }
-  }, [winnerId, match.match_id, tournamentId, versionId, isDraft, completed])
+  }, [winnerId, match.match_id, tournamentId, versionId, isDraft, completed, contactRevision])
 
   const toggle = (playerId: number) => {
     setSelected((current) => current.includes(playerId) ? current.filter((id) => id !== playerId) : [...current, playerId])
@@ -281,7 +282,7 @@ export default function MatchScoreDrawer({
             {!winnerId && <div style={{ marginTop: 8, fontSize: 13, color: '#78909c' }}>Select the winning team to project the next matches.</div>}
             <div className="match-score-next" style={{ marginTop: 8 }}>
               {(preview?.cards || []).map((card) => (
-                <NextCard key={`${card.team_id}-${card.role}-${card.next_match_id || card.kind}`} card={card} selected={selected} onToggle={toggle} />
+                <NextCard key={`${card.team_id}-${card.role}-${card.next_match_id || card.kind}`} card={card} selected={selected} onToggle={toggle} tournamentId={tournamentId} onConfirmed={() => setContactRevision((value) => value + 1)} />
               ))}
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 8, fontSize: 12 }}>
@@ -407,7 +408,7 @@ function TeamCard({ teamId, label, selected, onSelect }: { teamId: number | null
   )
 }
 
-function NextCard({ card, selected, onToggle }: { card: NextPreviewCard; selected: number[]; onToggle: (playerId: number) => void }) {
+function NextCard({ card, selected, onToggle, tournamentId, onConfirmed }: { card: NextPreviewCard; selected: number[]; onToggle: (playerId: number) => void; tournamentId: number; onConfirmed: () => void }) {
   const names = card.team_label
   return (
     <div className="match-next-card" style={{ padding: 10 }}>
@@ -426,12 +427,39 @@ function NextCard({ card, selected, onToggle }: { card: NextPreviewCard; selecte
         <div style={{ marginTop: 8, fontWeight: 700 }}>{card.status_label}</div>
       )}
       {card.players.map((player) => (
-        <label key={`${card.team_id}-${player.player_id || player.name}`} style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6, fontSize: 13, color: player.eligible ? '#263238' : '#90a4ae' }}>
-          <input type="checkbox" disabled={!player.eligible || !player.player_id} checked={!!player.player_id && selected.includes(player.player_id)} onChange={() => player.player_id && onToggle(player.player_id)} />
-          <span>{player.name}{player.phone ? <span style={{ color: '#90a4ae' }}> {player.phone}</span> : null}</span>
-          {!player.eligible && <span style={{ fontSize: 11 }}>{player.ineligible_reason}</span>}
-        </label>
+        <div key={`${card.team_id}-${player.player_id || player.name}-${player.lineup_slot || ''}`} style={{ marginTop: 6 }}>
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, color: player.eligible ? '#263238' : '#90a4ae' }}>
+            <input type="checkbox" disabled={!player.eligible || !player.player_id} checked={!!player.player_id && selected.includes(player.player_id)} onChange={() => player.player_id && onToggle(player.player_id)} />
+            <span>{player.name}{player.phone ? <span style={{ color: '#90a4ae' }}> {player.phone}</span> : null}</span>
+            {!player.eligible && <span style={{ fontSize: 11, color: '#c62828' }}>{player.ineligible_reason}</span>}
+          </label>
+          {!player.eligible && player.lineup_slot ? (
+            <SlotContactFix tournamentId={tournamentId} teamId={card.team_id} slot={player.lineup_slot} playerName={player.name} onConfirmed={onConfirmed} />
+          ) : null}
+        </div>
       ))}
+    </div>
+  )
+}
+
+function SlotContactFix({ tournamentId, teamId, slot, playerName, onConfirmed }: { tournamentId: number; teamId: number; slot: number; playerName: string; onConfirmed: () => void }) {
+  const [phone, setPhone] = useState('')
+  const [notice, setNotice] = useState('')
+  const save = async () => {
+    setNotice('')
+    try {
+      await confirmSmsContact(tournamentId, { team_id: teamId, slot, phone })
+      setPhone('')
+      onConfirmed()
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not save the contact')
+    }
+  }
+  return (
+    <div style={{ display: 'flex', gap: 4, margin: '4px 0 0 22px' }}>
+      <input aria-label={`Phone for ${playerName}`} value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Correct phone" style={{ flex: 1, fontSize: 12, padding: 4 }} />
+      <button type="button" disabled={!phone.trim()} onClick={() => { void save() }} style={{ fontSize: 11, cursor: 'pointer' }}>Save contact</button>
+      {notice ? <span style={{ color: '#c62828', fontSize: 11 }}>{notice}</span> : null}
     </div>
   )
 }

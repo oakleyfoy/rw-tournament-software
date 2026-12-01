@@ -165,6 +165,7 @@ import {
 import { confirmDialog } from '../../utils/confirm'
 import { getCompactDivisionLabel, getDivisionPhrase } from '../../utils/matchDivisionLabel'
 import { DeskRwOsRefresh } from './DeskRwOsRefresh'
+import { SmsReviewList } from './SmsReviewList'
 import { scheduleGridStatus } from './scheduleGridStatus'
 
 const SLOT_TINT_PALETTE = [
@@ -6380,14 +6381,16 @@ function TextListTab({ tournamentId }: { tournamentId: number }) {
                 </div>
               ))}
             </div>
+            <SmsReviewList tournamentId={tournamentId} items={preview.needs_review} onResolved={() => { void handlePreview() }} />
           </div>
         )}
 
         {sendResult && (
           <div style={{ marginTop: 10, padding: 10, border: '1px solid #e0e0e0', borderRadius: 6, backgroundColor: '#fafafa' }}>
             <div style={{ fontSize: 13, marginBottom: 6 }}>
-              <strong>Send result:</strong> sent {sendResult.sent}, failed {sendResult.failed}, no-phone {sendResult.skipped_no_phone}, consent-blocked {sendResult.skipped_consent}, test-blocked {sendResult.skipped_test_mode}, redirected {sendResult.redirected ?? 0}, deduped {sendResult.skipped_dedupe}
+              <strong>Send result:</strong> sent {sendResult.sent}, failed {sendResult.failed}, no-phone {sendResult.skipped_no_phone}, withheld {sendResult.skipped_unverified ?? 0}, consent-blocked {sendResult.skipped_consent}, test-blocked {sendResult.skipped_test_mode}, redirected {sendResult.redirected ?? 0}, deduped {sendResult.skipped_dedupe}
             </div>
+            <SmsReviewList tournamentId={tournamentId} items={sendResult.needs_review} />
             <div style={{ maxHeight: 180, overflowY: 'auto', fontSize: 12 }}>
               {sendResult.results.slice(0, 25).map((r, idx) => (
                 <div key={`${r.phone}-${idx}`} style={{ padding: '3px 0', borderBottom: '1px dotted #eee' }}>
@@ -7975,14 +7978,16 @@ function SmsAdminTab({
                 </div>
               ))}
             </div>
+            <SmsReviewList tournamentId={tournamentId} items={preview.needs_review} onResolved={() => { void handlePreview() }} />
           </div>
         )}
 
         {sendResult && (
           <div style={{ marginTop: 10, padding: 10, border: '1px solid #e0e0e0', borderRadius: 6, backgroundColor: '#fafafa' }}>
             <div style={{ fontSize: 13, marginBottom: 6 }}>
-              <strong>Send result:</strong> sent {sendResult.sent}, failed {sendResult.failed}, no-phone {sendResult.skipped_no_phone}, consent-blocked {sendResult.skipped_consent}, test-blocked {sendResult.skipped_test_mode}, redirected {sendResult.redirected ?? 0}, deduped {sendResult.skipped_dedupe}
+              <strong>Send result:</strong> sent {sendResult.sent}, failed {sendResult.failed}, no-phone {sendResult.skipped_no_phone}, withheld {sendResult.skipped_unverified ?? 0}, consent-blocked {sendResult.skipped_consent}, test-blocked {sendResult.skipped_test_mode}, redirected {sendResult.redirected ?? 0}, deduped {sendResult.skipped_dedupe}
             </div>
+            <SmsReviewList tournamentId={tournamentId} items={sendResult.needs_review} />
             <div style={{ maxHeight: 180, overflowY: 'auto', fontSize: 12 }}>
               {sendResult.results.slice(0, 25).map((r, idx) => (
                 <div key={`${r.phone}-${idx}`} style={{ padding: '3px 0', borderBottom: '1px dotted #eee' }}>

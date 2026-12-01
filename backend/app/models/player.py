@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, List, Optional
 
-from sqlmodel import Field, Relationship, SQLModel, UniqueConstraint
+from sqlmodel import Field, Relationship, SQLModel
 
 if TYPE_CHECKING:
     from app.models.team_player import TeamPlayer
@@ -13,13 +13,9 @@ class Player(SQLModel, table=True):
     """Tournament-scoped player record used for SMS targeting and consent."""
 
     __tablename__ = "player"
-    __table_args__ = (
-        UniqueConstraint(
-            "tournament_id",
-            "phone_e164",
-            name="uq_player_tournament_phone",
-        ),
-    )
+    # A phone number is contact information, not an identity. Two players in
+    # the same tournament may share one. Association uses the player id and
+    # the full name; a shared number is never enough by itself.
 
     id: Optional[int] = Field(default=None, primary_key=True)
     tournament_id: int = Field(foreign_key="tournament.id", index=True)
