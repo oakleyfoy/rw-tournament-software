@@ -6468,7 +6468,6 @@ function TextListTab({ tournamentId }: { tournamentId: number }) {
 function SmsAdminTab({
   tournamentId,
   quickTarget,
-  managementMode,
   rosterReloadKey = 0,
 }: {
   tournamentId: number
@@ -6512,7 +6511,6 @@ function SmsAdminTab({
   const [templates, setTemplates] = useState<SmsTemplateResponse[]>([])
   const [templateBodies, setTemplateBodies] = useState<Record<string, string>>({})
   const [savingTemplateType, setSavingTemplateType] = useState<string | null>(null)
-  const [applyingTemplateMode, setApplyingTemplateMode] = useState(false)
   const [showTemplates, setShowTemplates] = useState(false)
   const [showAutomationToggles, setShowAutomationToggles] = useState(true)
 
@@ -6544,7 +6542,6 @@ function SmsAdminTab({
   const [wipingPlayers, setWipingPlayers] = useState(false)
   const skipScopeResetRef = useRef(false)
   const skipMatchPhaseTargetResetRef = useRef(false)
-  const appliedTemplateDefaultsForTournamentRef = useRef(false)
 
   const loadStatusAndSettings = useCallback(async () => {
     const [statusResp, settingsResp] = await Promise.all([
@@ -7231,101 +7228,6 @@ function SmsAdminTab({
     }
   }
 
-  const handleTemplateModeChange = async (
-    nextMode: 'court_management' | 'checkin_management'
-  ) => {
-    setSmsTemplateMode(nextMode)
-    const nextAutomationDefaults = {
-      auto_first_match: false,
-      auto_post_match_next: false,
-      auto_on_deck: false,
-      auto_up_next: false,
-      auto_court_change: false,
-      auto_checkin_first_match: false,
-      auto_checkin_slot_checkin: false,
-      auto_checkin_post_match_next: nextMode === 'checkin_management',
-      auto_checkin_court_assigned: false,
-    }
-    const rows = templates.filter((row) => row.message_type !== 'court_change')
-    const settingsMismatch = settingsDraft
-      ? (
-          settingsDraft.auto_first_match !== nextAutomationDefaults.auto_first_match ||
-          settingsDraft.auto_post_match_next !== nextAutomationDefaults.auto_post_match_next ||
-          settingsDraft.auto_on_deck !== nextAutomationDefaults.auto_on_deck ||
-          settingsDraft.auto_up_next !== nextAutomationDefaults.auto_up_next ||
-          settingsDraft.auto_court_change !== nextAutomationDefaults.auto_court_change ||
-          settingsDraft.auto_checkin_first_match !== nextAutomationDefaults.auto_checkin_first_match ||
-          settingsDraft.auto_checkin_slot_checkin !== nextAutomationDefaults.auto_checkin_slot_checkin ||
-          settingsDraft.auto_checkin_post_match_next !== nextAutomationDefaults.auto_checkin_post_match_next ||
-          settingsDraft.auto_checkin_court_assigned !== nextAutomationDefaults.auto_checkin_court_assigned
-        )
-      : false
-    const hasMismatch = rows.some(row => {
-      const shouldBeActive = activeCheckinTemplateTypes.has(row.message_type)
-      return row.is_active !== shouldBeActive
-    })
-    if (settingsDraft) {
-      setSettingsDraft(prev => prev ? ({ ...prev, ...nextAutomationDefaults }) : prev)
-    }
-    if (!hasMismatch && !settingsMismatch) return
-    setApplyingTemplateMode(true)
-    setError(null)
-    const nextTemplates = rows.map(row => {
-      const shouldBeActive = activeCheckinTemplateTypes.has(row.message_type)
-      return { ...row, is_active: shouldBeActive }
-    })
-    setTemplates(nextTemplates)
-    try {
-      const tasks: Promise<any>[] = []
-      if (hasMismatch) {
-        tasks.push(
-          Promise.all(
-            nextTemplates.map(row =>
-              putSmsTemplate(tournamentId, row.message_type, {
-                template_body: templateBodies[row.message_type] ?? row.template_body,
-                is_active: row.is_active,
-              })
-            )
-          )
-        )
-      }
-      if (settingsMismatch) {
-        tasks.push(
-          patchSmsSettings(tournamentId, nextAutomationDefaults).then(updated => {
-            setSettingsDraft(updated)
-          })
-        )
-      }
-      await Promise.all(tasks)
-      if (hasMismatch) {
-        await loadTemplates()
-      }
-    } catch (e: any) {
-      setError(e?.message || 'Failed to apply template mode defaults')
-    } finally {
-      setApplyingTemplateMode(false)
-    }
-  }
-
-  useEffect(() => {
-    appliedTemplateDefaultsForTournamentRef.current = false
-  }, [tournamentId])
-
-  useEffect(() => {
-    if (appliedTemplateDefaultsForTournamentRef.current) return
-    if (applyingTemplateMode) return
-    if (templates.length === 0) return
-    appliedTemplateDefaultsForTournamentRef.current = true
-    void handleTemplateModeChange(smsTemplateMode)
-  }, [templates, smsTemplateMode, applyingTemplateMode])
-
-  useEffect(() => {
-    if (!managementMode) return
-    if (applyingTemplateMode) return
-    if (smsTemplateMode === managementMode) return
-    void handleTemplateModeChange(managementMode)
-  }, [managementMode, smsTemplateMode, applyingTemplateMode])
-
   if (loading) return <div style={{ padding: 20, color: '#888' }}>Loading SMS admin…</div>
 
   const compactControlStyle: React.CSSProperties = {
@@ -7406,9 +7308,6 @@ function SmsAdminTab({
         <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', fontSize: 12, marginTop: 10 }}>
           <span style={{ color: '#666' }}>Template mode</span>
           <span style={{ fontWeight: 700, color: '#1a237e' }}>Check-In Management</span>
-          {applyingTemplateMode && (
-            <span style={{ color: '#666' }}>Applying template defaults…</span>
-          )}
         </div>
         <div style={{ fontSize: 11, color: '#666', marginTop: 4 }}>
           Selected template set: <strong>Check-In Management</strong>.
