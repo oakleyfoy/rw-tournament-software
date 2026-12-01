@@ -182,6 +182,24 @@
   font-weight: 800;
 }
 
+.public-team-name.loser {
+  color: #667085;
+  font-weight: 400;
+}
+
+.public-winner-mark,
+.public-winner-score,
+.public-final-mark {
+  color: #1b8a3e;
+  font-weight: 800;
+  flex: 0 0 auto;
+}
+
+.public-final-mark {
+  font-size: 12px;
+  letter-spacing: 0.04em;
+}
+
 .public-seed,
 .public-match-facts span,
 .public-search-result small {

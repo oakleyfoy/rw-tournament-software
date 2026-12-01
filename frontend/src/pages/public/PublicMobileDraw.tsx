@@ -329,18 +329,21 @@ export default function PublicMobileDraw({
               tournamentId={tournamentId}
               name={sideLabel(detail.team1_full_name)}
               team={teamForSide(teamMap, detail.team_a_id)}
-              winner={detail.winner_team_id != null && detail.winner_team_id === detail.team_a_id}
+              winner={(detail.status || '').toUpperCase() === 'FINAL' && detail.winner_team_id != null && detail.winner_team_id === detail.team_a_id}
+              score={detail.score_display}
               onEnlarge={() => detail.team_a_id != null && setEnlargedTeamId(detail.team_a_id)}
             />
             <DetailSide
               tournamentId={tournamentId}
               name={sideLabel(detail.team2_full_name)}
               team={teamForSide(teamMap, detail.team_b_id)}
-              winner={detail.winner_team_id != null && detail.winner_team_id === detail.team_b_id}
+              winner={(detail.status || '').toUpperCase() === 'FINAL' && detail.winner_team_id != null && detail.winner_team_id === detail.team_b_id}
+              score={detail.score_display}
               onEnlarge={() => detail.team_b_id != null && setEnlargedTeamId(detail.team_b_id)}
             />
           </div>
-          {detail.score_display && <div>Score {detail.score_display}</div>}
+          {(detail.status || '').toUpperCase() === 'FINAL' && <div className="public-final-mark">FINAL</div>}
+          {detail.score_display && (detail.status || '').toUpperCase() !== 'FINAL' && <div>Score {detail.score_display}</div>}
           {winnerName(detail, teamMap) && <div>Winner: {sideLabel(winnerName(detail, teamMap))}</div>}
           {(detail.team1_full_name !== sideLabel(detail.team1_full_name) || detail.team2_full_name !== sideLabel(detail.team2_full_name)) && (
             <details className="public-full-names">
@@ -388,12 +391,14 @@ function DetailSide({
   name,
   team,
   winner,
+  score,
   onEnlarge,
 }: {
   tournamentId: number
   name: string
   team: MobileTeam | null
   winner: boolean
+  score: string | null
   onEnlarge: () => void
 }) {
   return (
@@ -401,7 +406,12 @@ function DetailSide({
       <TeamPhoto tournamentId={tournamentId} team={team || { team_id: 0, event_id: 0, event_name: '', seed: null, full_name: name, players: [], photo_version: null }} large onEnlarge={team?.photo_version ? onEnlarge : undefined} />
       <div className="public-team-copy">
         <span className={winner ? 'public-team-name winner' : 'public-team-name'} title={name}>{name}</span>
-        {winner && <div>Winner</div>}
+        {winner && (
+          <div className="public-winner-score">
+            <span aria-label="Winner">✓</span>
+            {score ? ` ${score}` : ''}
+          </div>
+        )}
       </div>
     </div>
   )
@@ -431,6 +441,7 @@ function MatchCard({
     <button type="button" className="public-match-card" onClick={onOpen}>
       <div className="public-match-top">
         <span>Match #{match.match_number} · {roundLabel(match)}</span>
+        {winnerId != null && status.label !== 'FINAL' && <span className="public-final-mark">FINAL</span>}
         <span className={`public-status ${status.key}`}>{status.label}</span>
       </div>
       <TeamLine
@@ -438,6 +449,8 @@ function MatchCard({
         name={displaySideLabel(match.team1_full_name, { keepPoolSeeds })}
         team={teamForSide(teams, match.team_a_id)}
         winner={winnerId != null && winnerId === match.team_a_id}
+        muted={winnerId != null && winnerId !== match.team_a_id}
+        score={winnerId != null && winnerId === match.team_a_id ? match.score_display : null}
         highlight={highlightTeamId != null && highlightTeamId === match.team_a_id}
       />
       <TeamLine
@@ -445,12 +458,15 @@ function MatchCard({
         name={displaySideLabel(match.team2_full_name, { keepPoolSeeds })}
         team={teamForSide(teams, match.team_b_id)}
         winner={winnerId != null && winnerId === match.team_b_id}
+        muted={winnerId != null && winnerId !== match.team_b_id}
+        score={winnerId != null && winnerId === match.team_b_id ? match.score_display : null}
         highlight={highlightTeamId != null && highlightTeamId === match.team_b_id}
       />
-      {match.score_display && <div>Score {match.score_display}</div>}
+      {match.score_display && winnerId == null && <div className="public-winner-score">{match.score_display}</div>}
       {upcoming && <div className="public-when">{timeText(match)}</div>}
       <div className="public-match-facts">
         <span>{match.day_label}</span>
+        {!upcoming && match.scheduled_time && <span>{match.scheduled_time}</span>}
         {courtText(match, showCourtInfo) && <span>{courtText(match, showCourtInfo)}</span>}
       </div>
     </button>
@@ -462,14 +478,23 @@ function TeamLine({
   name,
   team,
   winner,
+  muted,
+  score,
   highlight,
 }: {
   tournamentId: number
   name: string
   team: MobileTeam | null
   winner: boolean
+  muted: boolean
+  score: string | null
   highlight: boolean
 }) {
+  const nameClass = winner || highlight
+    ? 'public-team-name winner'
+    : muted
+      ? 'public-team-name loser'
+      : 'public-team-name'
   return (
     <div className="public-team-row">
       <TeamPhoto
@@ -477,8 +502,10 @@ function TeamLine({
         team={team || { team_id: 0, event_id: 0, event_name: '', seed: null, full_name: name, players: [], photo_version: null }}
       />
       <div className="public-team-copy">
-        <span className={winner || highlight ? 'public-team-name winner' : 'public-team-name'} title={name}>{name}</span>
+        <span className={nameClass} title={name}>{name}</span>
       </div>
+      {winner && <span className="public-winner-mark" aria-label="Winner">✓</span>}
+      {winner && score && <span className="public-winner-score">{score}</span>}
     </div>
   )
 }

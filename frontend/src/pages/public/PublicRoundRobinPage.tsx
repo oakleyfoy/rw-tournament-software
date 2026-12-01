@@ -69,6 +69,10 @@ function RRMatchCard({
   highlightTeamId?: number | null
 }) {
   const isFinal = match.status === 'FINAL'
+  const winnerId = isFinal ? match.winner_team_id : null
+  const line1Won = winnerId != null && match.team_a_id === winnerId
+  const line2Won = winnerId != null && match.team_b_id === winnerId
+  const decided = line1Won || line2Won
   const highlighted = highlightTeamId != null
     && (match.team_a_id === highlightTeamId || match.team_b_id === highlightTeamId)
 
@@ -94,8 +98,9 @@ function RRMatchCard({
     }}>
       {/* Team A */}
       <div style={{
-        fontWeight: 600,
+        fontWeight: line1Won ? 800 : decided ? 400 : 600,
         fontSize: 12,
+        color: line1Won ? '#17324d' : decided ? '#667085' : '#222',
         borderBottom: '1px solid #eee',
         paddingBottom: 3,
         marginBottom: 3,
@@ -105,7 +110,11 @@ function RRMatchCard({
         minWidth: 0,
       }}>
         <DrawTeamPhoto teamId={match.team_a_id} version={match.team_a_photo_version} size={28} />
-        <span style={{ minWidth: 0 }}>{match.line1}</span>
+        <span style={{ minWidth: 0, flex: '1 1 auto' }}>{match.line1}</span>
+        {line1Won && <span aria-label="Winner" style={{ color: '#1b8a3e', fontWeight: 800 }}>✓</span>}
+        {line1Won && match.score_display && (
+          <span style={{ color: '#1b8a3e', fontWeight: 800, flex: '0 0 auto' }}>{match.score_display}</span>
+        )}
       </div>
 
       {/* Match info line */}
@@ -118,23 +127,15 @@ function RRMatchCard({
         alignItems: 'center',
       }}>
         <span>{infoParts.join(' - ')}</span>
-        {isFinal && match.winner_name && (
-          <span style={{ color: '#2e7d32', fontWeight: 700 }}>{match.winner_name}</span>
+        {isFinal && (
+          <span style={{ color: '#1b8a3e', fontWeight: 800, letterSpacing: 0.4 }}>FINAL</span>
+        )}
+        {isFinal && match.score_display && !decided && (
+          <span style={{ color: '#1b8a3e', fontWeight: 800 }}>{match.score_display}</span>
         )}
       </div>
 
-      {/* Score or schedule */}
-      {isFinal && match.score_display ? (
-        <div style={{
-          fontSize: 13,
-          fontWeight: 700,
-          color: '#1a237e',
-          textAlign: 'center',
-          padding: '2px 0',
-        }}>
-          {match.score_display}
-        </div>
-      ) : schedParts.length > 0 ? (
+      {schedParts.length > 0 ? (
         <div style={{ fontSize: 10, color: '#888', padding: '2px 0' }}>
           {schedParts.join(' - ')}
         </div>
@@ -146,8 +147,9 @@ function RRMatchCard({
 
       {/* Team B */}
       <div style={{
-        fontWeight: 600,
+        fontWeight: line2Won ? 800 : decided ? 400 : 600,
         fontSize: 12,
+        color: line2Won ? '#17324d' : decided ? '#667085' : '#222',
         borderTop: '1px solid #eee',
         paddingTop: 3,
         marginTop: 3,
@@ -157,7 +159,11 @@ function RRMatchCard({
         minWidth: 0,
       }}>
         <DrawTeamPhoto teamId={match.team_b_id} version={match.team_b_photo_version} size={28} />
-        <span style={{ minWidth: 0 }}>{match.line2}</span>
+        <span style={{ minWidth: 0, flex: '1 1 auto' }}>{match.line2}</span>
+        {line2Won && <span aria-label="Winner" style={{ color: '#1b8a3e', fontWeight: 800 }}>✓</span>}
+        {line2Won && match.score_display && (
+          <span style={{ color: '#1b8a3e', fontWeight: 800, flex: '0 0 auto' }}>{match.score_display}</span>
+        )}
       </div>
     </div>
   )
@@ -295,14 +301,16 @@ function PoolSection({
 
 function RRMatchCardTv({ match, showCourtInfo }: { match: RRMatchBox; showCourtInfo: boolean }) {
   const isFinal = match.status === 'FINAL'
+  const winnerId = isFinal ? match.winner_team_id : null
+  const line1IsWinner = winnerId != null && match.team_a_id === winnerId
+  const line2IsWinner = winnerId != null && match.team_b_id === winnerId
+  const decided = line1IsWinner || line2IsWinner
   const infoParts: string[] = []
   if (showCourtInfo && match.court_label) infoParts.push(match.court_label)
+  if (match.day_display) infoParts.push(match.day_display)
   if (match.time_display) infoParts.push(match.time_display)
   const line1 = shortenTvTeamLine(match.line1)
   const line2 = shortenTvTeamLine(match.line2)
-  const winnerName = shortenTvTeamLine(match.winner_name)
-  const line1IsWinner = isFinal && Boolean(winnerName) && line1 === winnerName
-  const line2IsWinner = isFinal && Boolean(winnerName) && line2 === winnerName
 
   return (
     <div style={{
@@ -314,31 +322,39 @@ function RRMatchCardTv({ match, showCourtInfo }: { match: RRMatchBox; showCourtI
       lineHeight: 1.2,
     }}>
       <div style={{
-        fontWeight: line1IsWinner ? 900 : 800,
+        fontWeight: line1IsWinner ? 800 : decided ? 400 : 800,
         fontSize: 11.5,
-        color: line1IsWinner ? '#2e7d32' : '#1f2937',
+        color: line1IsWinner ? '#17324d' : decided ? '#667085' : '#1f2937',
         display: 'flex',
         alignItems: 'center',
         gap: 6,
         minWidth: 0,
       }}>
         <DrawTeamPhoto teamId={match.team_a_id} version={match.team_a_photo_version} size={20} />
-        <span style={{ minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{line1}</span>
+        <span style={{ minWidth: 0, flex: '1 1 auto', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{line1}</span>
+        {line1IsWinner && <span aria-label="Winner" style={{ color: '#1b8a3e', fontWeight: 800 }}>✓</span>}
+        {line1IsWinner && match.score_display && (
+          <span style={{ color: '#1b8a3e', fontWeight: 800, flex: '0 0 auto' }}>{match.score_display}</span>
+        )}
       </div>
       <div style={{ fontSize: 9, color: '#6b7280', textAlign: 'center', padding: '1px 0', textTransform: 'uppercase', letterSpacing: 0.5 }}>
         vs
       </div>
       <div style={{
-        fontWeight: line2IsWinner ? 900 : 800,
+        fontWeight: line2IsWinner ? 800 : decided ? 400 : 800,
         fontSize: 11.5,
-        color: line2IsWinner ? '#2e7d32' : '#1f2937',
+        color: line2IsWinner ? '#17324d' : decided ? '#667085' : '#1f2937',
         display: 'flex',
         alignItems: 'center',
         gap: 6,
         minWidth: 0,
       }}>
         <DrawTeamPhoto teamId={match.team_b_id} version={match.team_b_photo_version} size={20} />
-        <span style={{ minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{line2}</span>
+        <span style={{ minWidth: 0, flex: '1 1 auto', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{line2}</span>
+        {line2IsWinner && <span aria-label="Winner" style={{ color: '#1b8a3e', fontWeight: 800 }}>✓</span>}
+        {line2IsWinner && match.score_display && (
+          <span style={{ color: '#1b8a3e', fontWeight: 800, flex: '0 0 auto' }}>{match.score_display}</span>
+        )}
       </div>
       <div style={{
         marginTop: 3,
@@ -351,8 +367,11 @@ function RRMatchCardTv({ match, showCourtInfo }: { match: RRMatchBox; showCourtI
         whiteSpace: 'nowrap',
       }}>
         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{infoParts.join(' • ') || (isFinal ? 'Completed' : 'Pending')}</span>
-        {isFinal && match.score_display && (
-          <span style={{ color: '#1a237e', fontWeight: 800 }}>{match.score_display}</span>
+        {isFinal && (
+          <span style={{ color: '#1b8a3e', fontWeight: 800, letterSpacing: 0.4 }}>FINAL</span>
+        )}
+        {isFinal && match.score_display && !decided && (
+          <span style={{ color: '#1b8a3e', fontWeight: 800 }}>{match.score_display}</span>
         )}
       </div>
     </div>

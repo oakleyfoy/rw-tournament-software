@@ -27,6 +27,7 @@ from app.models.tournament import Tournament
 from app.services.assignment_ownership import load_owned_matches_for_version
 from app.services.court_assignment_mode import is_preassigned
 from app.services.draw_plan_rules import pool_config
+from app.services.score_parser import display_match_result
 
 logger = logging.getLogger(__name__)
 
@@ -139,6 +140,31 @@ class PublicDrawsListResponse(BaseModel):
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────
+
+
+def _public_match_status(match: Match, assigned: bool) -> str:
+    """Draw status from the stored match, not from who advanced.
+
+    Desk finalization records runtime_status=FINAL and leaves Match.status
+    as scheduled. A stored final result is what makes the card complete.
+    """
+    runtime = (match.runtime_status or "").upper()
+    lifecycle = (match.status or "").upper()
+    if runtime == "FINAL" or lifecycle in {"FINAL", "COMPLETE"}:
+        return "FINAL"
+    if runtime == "IN_PROGRESS":
+        return "IN_PROGRESS"
+    if lifecycle == "CANCELLED":
+        return "CANCELLED"
+    if assigned or lifecycle == "SCHEDULED":
+        return "SCHEDULED"
+    return "UNSCHEDULED"
+
+
+def _public_score_display(score_json: Optional[Any], *, final: bool) -> Optional[str]:
+    if not final or not score_json:
+        return None
+    return display_match_result(score_json) or _format_score(score_json)
 
 
 def _format_score(score_json: Optional[Dict[str, Any]]) -> Optional[str]:
@@ -297,15 +323,7 @@ def _build_match_box(
 ) -> MatchBox:
     """Build a MatchBox for a single match."""
 
-    # Status mapping
-    if match.runtime_status == "FINAL":
-        status = "FINAL"
-    elif match.runtime_status == "IN_PROGRESS":
-        status = "IN_PROGRESS"
-    elif match.id in assignment_map:
-        status = "SCHEDULED"
-    else:
-        status = "UNSCHEDULED"
+    status = _public_match_status(match, match.id in assignment_map)
 
     # Schedule info
     asgn = assignment_map.get(match.id)
@@ -320,25 +338,19 @@ def _build_match_box(
     # Court label: ensure "Court" prefix
     court_display = _format_court(court_label) if court_label else None
 
-    # Score
-    score_display = _format_score(match.score_json) if status == "FINAL" else None
+    # Score stays beside the winner. The top line keeps the court, date, and time.
+    score_display = _public_score_display(match.score_json, final=status == "FINAL")
 
-    # Top line: score takes priority over time
-    # Format: "Match #1522 - Court 8 - Friday - 2/20/26 - 8:00 AM"
     match_num_str = f"Match #{match.id}"
-    if status == "FINAL" and score_display:
-        top_line = f"{match_num_str} \u2022 {score_display}"
-    elif status in ("SCHEDULED", "IN_PROGRESS") and (court_display or day_display):
-        parts = [match_num_str]
+    parts = [match_num_str]
+    if court_display or day_display or start_time_display:
         if show_court_info and court_display:
             parts.append(court_display)
         if day_display:
             parts.append(day_display)
         if start_time_display:
             parts.append(start_time_display)
-        top_line = " \u2022 ".join(parts)
-    else:
-        top_line = match_num_str
+    top_line = " \u2022 ".join(parts)
 
     # Team lines
     if is_center:
@@ -960,7 +972,7 @@ def _build_bracket_box(
     show_court_info: bool,
     photo_versions: Optional[Dict[int, str]] = None,
 ) -> BracketMatchBox:
-    status = (match.status or "unscheduled").upper()
+    status = _public_match_status(match, match.id in assignment_map)
     asgn = assignment_map.get(match.id)
     slot = slot_map.get(asgn.slot_id) if asgn else None
     court_label = slot.court_label if slot else None
@@ -968,22 +980,18 @@ def _build_bracket_box(
     start_time_display = _format_time(start_time_raw)
     day_display = _format_day_date(slot.day_date) if slot and slot.day_date else None
     court_display = _format_court(court_label) if court_label else None
-    score_display = _format_score(match.score_json) if status == "FINAL" else None
+    score_display = _public_score_display(match.score_json, final=status == "FINAL")
 
     match_num_str = f"Match #{match.id}"
-    if status == "FINAL" and score_display:
-        top_line = f"{match_num_str} \u2022 {score_display}"
-    elif status in ("SCHEDULED", "IN_PROGRESS") and (court_display or day_display):
-        parts = [match_num_str]
+    parts = [match_num_str]
+    if court_display or day_display or start_time_display:
         if show_court_info and court_display:
             parts.append(court_display)
         if day_display:
             parts.append(day_display)
         if start_time_display:
             parts.append(start_time_display)
-        top_line = " \u2022 ".join(parts)
-    else:
-        top_line = match_num_str
+    top_line = " \u2022 ".join(parts)
 
     line1 = _bracket_team_line(
         match.team_a_id,
@@ -1291,25 +1299,16 @@ def _build_rr_match_box(
     include_court: bool = True,
     photo_versions: Optional[Dict[int, str]] = None,
 ) -> RRMatchBox:
-    import json
-
     loss_sunday = (getattr(m, "placement_type", None) or "") == "WF10_LOSS_PLACE" or (
         "LOSS_SUN" in (m.match_code or "").upper()
     )
     line1 = _rr_team_line(m.team_a_id, m.placeholder_side_a, team_map, loss_sunday=loss_sunday)
     line2 = _rr_team_line(m.team_b_id, m.placeholder_side_b, team_map, loss_sunday=loss_sunday)
 
-    status = (m.runtime_status or "SCHEDULED").upper()
-    score_display = None
-    if m.score_json:
-        try:
-            sd = json.loads(m.score_json) if isinstance(m.score_json, str) else m.score_json
-            if isinstance(sd, dict) and sd.get("display") is not None:
-                score_display = str(sd["display"])
-            elif isinstance(sd, str):
-                score_display = sd
-        except Exception:
-            pass
+    status = _public_match_status(m, m.id in assignment_map)
+    # Keep a stored score visible in the payload. The card paints it only
+    # after the match is final, so a reversal drops the winner treatment.
+    score_display = _public_score_display(m.score_json, final=bool(m.score_json))
 
     winner_name = None
     if m.winner_team_id:
@@ -2104,8 +2103,8 @@ def public_schedule(
             sort_time = None
             court_name = None
 
-        status = (m.runtime_status or "SCHEDULED").upper()
-        score = _format_score(m.score_json) if status == "FINAL" else None
+        status = _public_match_status(m, a is not None)
+        score = _public_score_display(m.score_json, final=status == "FINAL")
 
         t1_display = _schedule_team_line(
             m.team_a_id, m.placeholder_side_a, team_map, short=True,

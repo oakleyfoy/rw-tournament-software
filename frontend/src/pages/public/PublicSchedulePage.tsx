@@ -52,6 +52,7 @@ function MatchCard({ match, showCourtInfo }: { match: ScheduleMatchItem; showCou
         <span style={{ fontWeight: 700, fontSize: 14, color: '#333' }}>
           Match #{match.match_number}
         </span>
+        {isFinal && <span style={{ color: '#1b8a3e', fontWeight: 800, fontSize: 12, letterSpacing: 0.4 }}>FINAL</span>}
         <StageBadge stage={match.stage} />
       </div>
       <div style={{ fontSize: 12, color: '#888', marginBottom: 6 }}>
@@ -60,21 +61,23 @@ function MatchCard({ match, showCourtInfo }: { match: ScheduleMatchItem; showCou
       </div>
       <div style={{ textAlign: 'center', padding: '6px 0' }}>
         <div style={{
-          fontWeight: t1Won ? 700 : 600,
+          fontWeight: t1Won ? 800 : (isFinal && w != null ? 400 : 600),
           fontSize: 14,
-          color: t1Won ? '#1b5e20' : '#222',
+          color: t1Won ? '#17324d' : (isFinal && w != null ? '#667085' : '#222'),
         }}>
-          {t1Won && <span style={{ fontSize: 10, marginRight: 4 }}>&#9654;</span>}
           {match.team1_display}
+          {t1Won && <span aria-label="Winner" style={{ color: '#1b8a3e', fontWeight: 800, marginLeft: 6 }}>✓</span>}
+          {t1Won && match.score_display && <span style={{ color: '#1b8a3e', fontWeight: 800, marginLeft: 6 }}>{match.score_display}</span>}
         </div>
         <div style={{ fontSize: 12, color: '#999', margin: '3px 0' }}>vs</div>
         <div style={{
-          fontWeight: t2Won ? 700 : 600,
+          fontWeight: t2Won ? 800 : (isFinal && w != null ? 400 : 600),
           fontSize: 14,
-          color: t2Won ? '#1b5e20' : '#222',
+          color: t2Won ? '#17324d' : (isFinal && w != null ? '#667085' : '#222'),
         }}>
-          {t2Won && <span style={{ fontSize: 10, marginRight: 4 }}>&#9654;</span>}
           {match.team2_display}
+          {t2Won && <span aria-label="Winner" style={{ color: '#1b8a3e', fontWeight: 800, marginLeft: 6 }}>✓</span>}
+          {t2Won && match.score_display && <span style={{ color: '#1b8a3e', fontWeight: 800, marginLeft: 6 }}>{match.score_display}</span>}
         </div>
       </div>
       <div
@@ -84,19 +87,18 @@ function MatchCard({ match, showCourtInfo }: { match: ScheduleMatchItem; showCou
           borderTop: '1px solid #f0f0f0',
           textAlign: 'center',
           fontSize: 13,
-          color: isFinal ? '#2e7d32' : '#555',
-          fontWeight: isFinal ? 700 : 400,
+          color: '#555',
+          fontWeight: 400,
         }}
       >
-        {isFinal ? (
-          `Score: ${match.score_display || '—'}`
-        ) : (
-          <>
-            {showCourtInfo && match.court_name && <span>{match.court_name}</span>}
-            {showCourtInfo && match.court_name && match.scheduled_time && <span> &middot; </span>}
-            {match.scheduled_time && <span>{match.scheduled_time}</span>}
-            {!match.scheduled_time && <span style={{ color: '#bbb' }}>Unscheduled</span>}
-          </>
+        {showCourtInfo && match.court_name && <span>{match.court_name}</span>}
+        {showCourtInfo && match.court_name && match.scheduled_time && <span> &middot; </span>}
+        {match.scheduled_time && <span>{match.scheduled_time}</span>}
+        {match.day_label && match.day_label !== 'Unscheduled' && (match.court_name || match.scheduled_time) && <span> &middot; </span>}
+        {match.day_label && match.day_label !== 'Unscheduled' && <span>{match.day_label}</span>}
+        {!match.scheduled_time && !match.court_name && <span style={{ color: '#bbb' }}>Unscheduled</span>}
+        {isFinal && match.score_display && w == null && (
+          <div style={{ color: '#1b8a3e', fontWeight: 800, marginTop: 4 }}>{match.score_display}</div>
         )}
       </div>
     </div>

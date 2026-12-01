@@ -445,3 +445,32 @@ def winner_perspective_text(score_json: Any) -> Optional[str]:
     if right <= left:
         return cleaned
     return ", ".join(f"{right_games}-{left_games}" for left_games, right_games in sets)
+
+
+def display_match_result(score_json: Any) -> Optional[str]:
+    """Public text for a stored final result.
+
+    The winner's games stay on the left. Default wins and retirements keep
+    their recorded label, plus the numeric score when one was stored. This
+    does not look at bracket advancement or choose a winner.
+    """
+    if not score_json:
+        return None
+    if isinstance(score_json, dict):
+        raw_display = str(score_json.get("display") or "").strip()
+    else:
+        raw_display = str(score_json).strip()
+    upper = raw_display.upper()
+    note = None
+    if upper in {"DEFAULT", "DEFAULT WIN"}:
+        note = "Default Win"
+    elif "(RET" in upper or upper == "RETIRED":
+        note = "Retired"
+    score = winner_perspective_text(score_json)
+    if score and score.strip().upper() in {"DEFAULT", "DEFAULT WIN", "RETIRED", "RET"}:
+        score = None
+    if note == "Default Win":
+        return f"Default Win {score}" if score else "Default Win"
+    if note == "Retired":
+        return f"{score} Retired" if score else "Retired"
+    return score

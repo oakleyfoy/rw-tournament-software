@@ -44,7 +44,7 @@ const STATUS_LABEL: Record<PublicMatchStatus, string> = {
   waiting: 'Waiting',
   scheduled: 'Scheduled',
   in_progress: 'In progress',
-  completed: 'Completed',
+  completed: 'FINAL',
   retired: 'Retired',
   walkover: 'Walkover',
 }

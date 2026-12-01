@@ -232,6 +232,7 @@ function MatchBoxCard({ box, variant, layout, widthOverride, heightOverride, tvM
   const winnerId = box.winner_team_id
   const line1IsWinner = isFinal && winnerId != null && box.team_a_id === winnerId
   const line2IsWinner = isFinal && winnerId != null && box.team_b_id === winnerId
+  const decided = line1IsWinner || line2IsWinner
   const topLineFontSize = tvMode
     ? Math.max(layout.topLineFontSize * 1.6, layout.topLineFontSize + 3.5)
     : layout.topLineFontSize
@@ -302,16 +303,16 @@ function MatchBoxCard({ box, variant, layout, widthOverride, heightOverride, tvM
             borderRadius: 2,
             textTransform: 'uppercase',
           }}>
-            Completed
+            FINAL
           </span>
         )}
       </div>
 
       {/* Team lines with "vs" — winner highlighted */}
       <div style={{
-        color: line1IsWinner ? '#1b5e20' : '#222',
+        color: line1IsWinner ? '#17324d' : decided ? '#667085' : '#222',
         fontSize: teamFontSize,
-        fontWeight: line1IsWinner ? 800 : 600,
+        fontWeight: line1IsWinner ? 800 : decided ? 400 : 600,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -326,17 +327,20 @@ function MatchBoxCard({ box, variant, layout, widthOverride, heightOverride, tvM
           textOverflow: tvMode ? 'ellipsis' : undefined,
           overflowWrap: phoneMode ? 'anywhere' : undefined,
         }}>
-          {line1IsWinner && <span style={{ fontSize: badgeFontSize, marginRight: 4 }}>&#9654;</span>}
+          {line1IsWinner && <span aria-label="Winner" style={{ color: '#1b8a3e', fontWeight: 800, marginRight: 4 }}>✓</span>}
           {line1}
+          {line1IsWinner && box.score_display && (
+            <span data-score-badge style={{ color: '#1b8a3e', fontWeight: 800, marginLeft: 6 }}>{box.score_display}</span>
+          )}
         </span>
       </div>
       <div data-vs style={{ fontSize: vsFontSize, color: '#999', fontWeight: 600, fontStyle: 'italic', margin: tvMode ? '3px 0' : phoneMode ? '4px 0' : '1px 0' }}>
         vs
       </div>
       <div style={{
-        color: line2IsWinner ? '#1b5e20' : '#222',
+        color: line2IsWinner ? '#17324d' : decided ? '#667085' : '#222',
         fontSize: teamFontSize,
-        fontWeight: line2IsWinner ? 800 : 600,
+        fontWeight: line2IsWinner ? 800 : decided ? 400 : 600,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -351,8 +355,11 @@ function MatchBoxCard({ box, variant, layout, widthOverride, heightOverride, tvM
           textOverflow: tvMode ? 'ellipsis' : undefined,
           overflowWrap: phoneMode ? 'anywhere' : undefined,
         }}>
-          {line2IsWinner && <span style={{ fontSize: badgeFontSize, marginRight: 4 }}>&#9654;</span>}
+          {line2IsWinner && <span aria-label="Winner" style={{ color: '#1b8a3e', fontWeight: 800, marginRight: 4 }}>✓</span>}
           {line2}
+          {line2IsWinner && box.score_display && (
+            <span data-score-badge style={{ color: '#1b8a3e', fontWeight: 800, marginLeft: 6 }}>{box.score_display}</span>
+          )}
         </span>
       </div>
 

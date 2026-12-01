@@ -137,6 +137,63 @@ function partitionConsolationMatches(matches: BracketMatchBox[]) {
   return { bracketMatches, standaloneMatches }
 }
 
+function BracketSide({
+  name,
+  teamId,
+  photoVersion,
+  photoSize,
+  winner,
+  muted,
+  score,
+  phoneMode,
+}: {
+  name: string
+  teamId: number | null
+  photoVersion?: string | null
+  photoSize: number
+  winner: boolean
+  muted: boolean
+  score: string | null
+  phoneMode: boolean
+}) {
+  return (
+    <div style={{
+      color: winner ? '#17324d' : muted ? '#667085' : '#222',
+      fontSize: phoneMode ? 15 : 11,
+      fontWeight: winner ? 800 : muted ? 400 : (phoneMode ? 600 : 400),
+      display: 'flex',
+      alignItems: 'center',
+      gap: 6,
+      minWidth: 0,
+    }}>
+      <DrawTeamPhoto teamId={teamId} version={photoVersion} size={photoSize} />
+      <span style={{
+        minWidth: 0,
+        flex: '1 1 auto',
+        whiteSpace: phoneMode ? 'normal' : 'nowrap',
+        overflow: phoneMode ? undefined : 'hidden',
+        textOverflow: phoneMode ? undefined : 'ellipsis',
+        overflowWrap: phoneMode ? 'anywhere' : undefined,
+      }}>
+        {name}
+      </span>
+      {winner && (
+        <span aria-label="Winner" style={{ color: '#1b8a3e', fontWeight: 800, flex: '0 0 auto' }}>✓</span>
+      )}
+      {winner && score && (
+        <span data-score-badge style={{
+          color: '#1b8a3e',
+          fontWeight: 800,
+          fontSize: phoneMode ? 13 : 11,
+          flex: '0 0 auto',
+        }}>
+          {score}
+        </span>
+      )}
+    </div>
+  )
+}
+
 function MatchCard({ match, variant, showCourtInfo, phoneMode = false }: {
   match: BracketMatchBox
   variant: 'main' | 'consolation'
@@ -148,6 +205,10 @@ function MatchCard({ match, variant, showCourtInfo, phoneMode = false }: {
     && (match.team_a_id === highlightTeamId || match.team_b_id === highlightTeamId)
   const palette = COLORS[variant]
   const isFinal = match.status === 'FINAL'
+  const winnerId = isFinal ? match.winner_team_id : null
+  const line1Won = winnerId != null && match.team_a_id === winnerId
+  const line2Won = winnerId != null && match.team_b_id === winnerId
+  const decided = line1Won || line2Won
 
   const schedParts: string[] = []
   if (showCourtInfo && match.court_label) schedParts.push(match.court_label)
@@ -186,14 +247,21 @@ function MatchCard({ match, variant, showCourtInfo, phoneMode = false }: {
         alignItems: 'center',
       }}>
         <span>{`Match #${match.match_id}`}</span>
-        {isFinal && match.score_display && (
+        {isFinal && (
+          <span style={{
+            fontSize: phoneMode ? 11 : 9,
+            fontWeight: 800,
+            letterSpacing: 0.4,
+            color: '#1b8a3e',
+          }}>
+            FINAL
+          </span>
+        )}
+        {isFinal && match.score_display && !decided && (
           <span data-score-badge style={{
             fontSize: phoneMode ? 11 : 9,
-            fontWeight: 700,
-            color: '#2e7d32',
-            backgroundColor: '#c8e6c9',
-            padding: '1px 4px',
-            borderRadius: 2,
+            fontWeight: 800,
+            color: '#1b8a3e',
           }}>
             {match.score_display}
           </span>
@@ -212,50 +280,28 @@ function MatchCard({ match, variant, showCourtInfo, phoneMode = false }: {
         </div>
       )}
 
-      {/* Team lines */}
-      <div style={{
-        color: '#222',
-        fontSize: phoneMode ? 15 : 11,
-        fontWeight: phoneMode ? 600 : undefined,
-        display: 'flex',
-        alignItems: 'center',
-        gap: 6,
-        minWidth: 0,
-        borderBottom: '1px solid rgba(0,0,0,0.08)',
-        paddingBottom: 1,
-        marginBottom: 1,
-      }}>
-        <DrawTeamPhoto teamId={match.team_a_id} version={match.team_a_photo_version} size={phoneMode ? 32 : 22} />
-        <span style={{
-          minWidth: 0,
-          whiteSpace: phoneMode ? 'normal' : 'nowrap',
-          overflow: phoneMode ? undefined : 'hidden',
-          textOverflow: phoneMode ? undefined : 'ellipsis',
-          overflowWrap: phoneMode ? 'anywhere' : undefined,
-        }}>
-          {match.line1}
-        </span>
+      <div style={{ borderBottom: '1px solid rgba(0,0,0,0.08)', paddingBottom: 1, marginBottom: 1 }}>
+        <BracketSide
+          name={match.line1}
+          teamId={match.team_a_id}
+          photoVersion={match.team_a_photo_version}
+          photoSize={phoneMode ? 32 : 22}
+          winner={line1Won}
+          muted={decided && !line1Won}
+          score={match.score_display}
+          phoneMode={phoneMode}
+        />
       </div>
-      <div style={{
-        color: '#222',
-        fontSize: phoneMode ? 15 : 11,
-        fontWeight: phoneMode ? 600 : undefined,
-        display: 'flex',
-        alignItems: 'center',
-        gap: 6,
-        minWidth: 0,
-      }}>
-        <DrawTeamPhoto teamId={match.team_b_id} version={match.team_b_photo_version} size={phoneMode ? 32 : 22} />
-        <span style={{
-          minWidth: 0,
-          whiteSpace: phoneMode ? 'normal' : 'nowrap',
-          overflow: phoneMode ? undefined : 'hidden',
-          textOverflow: phoneMode ? undefined : 'ellipsis',
-          overflowWrap: phoneMode ? 'anywhere' : undefined,
-        }}>
-          {match.line2}
-        </span>
-      </div>
+      <BracketSide
+        name={match.line2}
+        teamId={match.team_b_id}
+        photoVersion={match.team_b_photo_version}
+        photoSize={phoneMode ? 32 : 22}
+        winner={line2Won}
+        muted={decided && !line2Won}
+        score={match.score_display}
+        phoneMode={phoneMode}
+      />
     </div>
   )
 }
@@ -267,8 +313,13 @@ function MatchCardTv({ match, variant, showCourtInfo }: {
 }) {
   const palette = COLORS[variant]
   const isFinal = match.status === 'FINAL'
+  const winnerId = isFinal ? match.winner_team_id : null
+  const line1Won = winnerId != null && match.team_a_id === winnerId
+  const line2Won = winnerId != null && match.team_b_id === winnerId
+  const decided = line1Won || line2Won
   const metaParts: string[] = []
   if (showCourtInfo && match.court_label) metaParts.push(match.court_label)
+  if (match.day_display) metaParts.push(match.day_display)
   if (match.time_display) metaParts.push(match.time_display)
 
   return (
@@ -283,18 +334,28 @@ function MatchCardTv({ match, variant, showCourtInfo }: {
     }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center' }}>
         <span style={{ fontSize: 10, fontWeight: 800, color: '#475467' }}>{`Match #${match.match_id}`}</span>
-        {isFinal && match.score_display && (
-          <span style={{ fontSize: 10, fontWeight: 800, color: '#1a237e' }}>{match.score_display}</span>
-        )}
+        {isFinal && <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.4, color: '#1b8a3e' }}>FINAL</span>}
       </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, fontSize: 12, fontWeight: 800, color: '#1f2937' }}>
-        <DrawTeamPhoto teamId={match.team_a_id} version={match.team_a_photo_version} size={22} />
-        <span style={{ minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{match.line1}</span>
-      </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, fontSize: 12, fontWeight: 800, color: '#1f2937' }}>
-        <DrawTeamPhoto teamId={match.team_b_id} version={match.team_b_photo_version} size={22} />
-        <span style={{ minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{match.line2}</span>
-      </div>
+      <BracketSide
+        name={match.line1}
+        teamId={match.team_a_id}
+        photoVersion={match.team_a_photo_version}
+        photoSize={22}
+        winner={line1Won}
+        muted={decided && !line1Won}
+        score={match.score_display}
+        phoneMode={false}
+      />
+      <BracketSide
+        name={match.line2}
+        teamId={match.team_b_id}
+        photoVersion={match.team_b_photo_version}
+        photoSize={22}
+        winner={line2Won}
+        muted={decided && !line2Won}
+        score={match.score_display}
+        phoneMode={false}
+      />
       <div style={{ fontSize: 10, color: '#667085' }}>
         {metaParts.join(' • ') || (match.status === 'UNSCHEDULED' ? 'Pending' : 'Completed')}
       </div>
