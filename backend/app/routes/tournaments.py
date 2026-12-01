@@ -1911,8 +1911,8 @@ def duplicate_tournament(tournament_id: int, session: Session = Depends(get_sess
                 existing_sms_settings.auto_up_next = False
                 existing_sms_settings.auto_court_change = False
                 existing_sms_settings.texts_enabled = False
-                existing_sms_settings.delivery_mode = getattr(source_sms_settings, "delivery_mode", "live")
-                existing_sms_settings.test_mode = source_sms_settings.test_mode
+                existing_sms_settings.delivery_mode = "redirect"
+                existing_sms_settings.test_mode = False
                 existing_sms_settings.test_allowlist = source_sms_settings.test_allowlist
                 existing_sms_settings.redirect_phone = getattr(source_sms_settings, "redirect_phone", None)
                 existing_sms_settings.player_contacts_only = source_sms_settings.player_contacts_only
@@ -1928,8 +1928,8 @@ def duplicate_tournament(tournament_id: int, session: Session = Depends(get_sess
                         auto_up_next=False,
                         auto_court_change=False,
                         texts_enabled=False,
-                        delivery_mode=getattr(source_sms_settings, "delivery_mode", "live"),
-                        test_mode=source_sms_settings.test_mode,
+                        delivery_mode="redirect",
+                        test_mode=False,
                         test_allowlist=source_sms_settings.test_allowlist,
                         redirect_phone=getattr(source_sms_settings, "redirect_phone", None),
                         player_contacts_only=source_sms_settings.player_contacts_only,
@@ -1942,6 +1942,8 @@ def duplicate_tournament(tournament_id: int, session: Session = Depends(get_sess
                 TournamentSmsSettings(
                     tournament_id=new_tournament.id,  # type: ignore[arg-type]
                     texts_enabled=False,
+                    delivery_mode="redirect",
+                    test_mode=False,
                     auto_court_change=False,
                 )
             )

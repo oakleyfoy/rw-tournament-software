@@ -1,4 +1,5 @@
 import { useState, type CSSProperties } from 'react'
+import { copySmsStatusColor, type CopySmsStatus } from './copySmsStatus'
 
 export type MatchTextPlayer = {
   id: number
@@ -23,13 +24,13 @@ function reason(player: MatchTextPlayer): string {
 }
 
 export default function MatchTextDialog({
-  drawLabel, team1Label, team2Label, players, isCopy, onClose, onSend,
+  drawLabel, team1Label, team2Label, players, smsStatus = null, onClose, onSend,
 }: {
   drawLabel: string
   team1Label: string
   team2Label: string
   players: MatchTextPlayer[]
-  isCopy: boolean
+  smsStatus?: CopySmsStatus | null
   onClose: () => void
   onSend: (players: MatchTextPlayer[], message: string) => Promise<MatchTextResult[]>
 }) {
@@ -59,10 +60,6 @@ export default function MatchTextDialog({
     try {
       const results = await onSend(chosen, message.trim())
       const failed = results.filter((result) => !ACCEPTED.has(result.status))
-      if (results.some((result) => result.status === 'dry_run')) {
-        setNotice('Test Mode — Texts Off. Nothing was transmitted.')
-        return
-      }
       if (failed.length === 0) {
         onClose()
         return
@@ -105,7 +102,7 @@ export default function MatchTextDialog({
     <div role="presentation" onClick={onClose} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.35)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1200, padding: 16 }}>
       <div role="dialog" aria-label="Text players" onClick={(event) => event.stopPropagation()} style={{ width: 460, maxWidth: '100%', background: '#fff', borderRadius: 12, padding: 16, display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div style={{ fontSize: 16, fontWeight: 800 }}>Text players{drawLabel ? ` · ${drawLabel}` : ''}</div>
-        {isCopy && <div style={{ fontWeight: 800, color: '#b71c1c' }}>Test Mode — Texts Off</div>}
+        {smsStatus && <div style={{ fontWeight: 800, color: copySmsStatusColor(smsStatus.tone) }}>{smsStatus.label}</div>}
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           <button type="button" onClick={() => selectTeam('all')} style={chip}>All 4 Players</button>
           <button type="button" onClick={() => selectTeam(1)} style={chip}>Team 1</button>
@@ -116,10 +113,10 @@ export default function MatchTextDialog({
         {teamBlock(2, team2Label || 'Team 2')}
         <textarea aria-label="Message" value={message} onChange={(event) => setMessage(event.target.value)} rows={4} style={{ width: '100%', boxSizing: 'border-box', fontSize: 14, padding: 8 }} />
         <div style={{ fontSize: 12, color: '#607d8b' }}>{message.length} characters · {chosen.length} selected</div>
-        {notice && <div style={{ color: notice.startsWith('Test Mode') ? '#b71c1c' : '#c62828', fontSize: 13, fontWeight: 700 }}>{notice}</div>}
+        {notice && <div style={{ color: '#c62828', fontSize: 13, fontWeight: 700 }}>{notice}</div>}
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
           <button type="button" onClick={onClose} disabled={sending} style={actionButton(false, sending)}>Cancel</button>
-          <button type="button" onClick={() => { void send() }} disabled={sending || chosen.length === 0} style={actionButton(true, sending || chosen.length === 0)}>{sending ? 'Sending…' : isCopy ? 'Simulate Send' : 'Send Text'}</button>
+          <button type="button" onClick={() => { void send() }} disabled={sending || chosen.length === 0} style={actionButton(true, sending || chosen.length === 0)}>{sending ? 'Sending…' : 'Send Text'}</button>
         </div>
       </div>
     </div>

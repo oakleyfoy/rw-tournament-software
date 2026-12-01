@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type R
 import type { DeskMatchItem, SnapshotSlot } from '../../api/client'
 import { TeamPhotoThumb } from '../../components/TeamPhotoThumb'
 import MatchTextDialog, { type MatchTextPlayer, type MatchTextResult } from './MatchTextDialog'
+import { copySmsStatusColor, type CopySmsStatus } from './copySmsStatus'
 import {
   activeTimeTint,
   autoStartDecision,
@@ -73,6 +74,7 @@ type Props = {
   onSetPaused?: (paused: boolean) => void
   courtNotes?: Record<string, string>
   isCopy?: boolean
+  smsStatus?: CopySmsStatus | null
   testClock?: string | null
   simulatedAt?: string | null
   serverNow?: string | null
@@ -138,7 +140,7 @@ export default function DesignatedCourtSheet(props: Props) {
     isDraft, canUndo, onOpenMatch, onMove, onSwap, onUndo, onInteractionChange,
     rosterByTeam = {}, notedPlayerIds = [], teamNotesById = {}, onOpenNotes,
     dayStarted = false, dayPaused = false, onStartDay, onSetPaused,
-    isCopy = false, testClock = null, simulatedAt = null, serverNow = null, clockFrozen = false,
+    isCopy = false, smsStatus = null, testClock = null, simulatedAt = null, serverNow = null, clockFrozen = false,
     onSetTestClock, onAdvanceClock, onFreezeClock, canSimulate = false, onOpenSimulation,
     trophyPending = 0, onOpenTrophies, onMakeCourtAvailable, onRestoreCourtAvailability,
   } = props
@@ -295,7 +297,7 @@ export default function DesignatedCourtSheet(props: Props) {
               {clockFrozen ? 'Resume clock' : 'Freeze clock'}
             </button>
             {canSimulate && <button type="button" onClick={onOpenSimulation} style={chip(false)}>Simulate Results</button>}
-            <span style={{ fontWeight: 700, color: '#b71c1c' }}>Texts off</span>
+            {smsStatus && <span style={{ fontWeight: 700, color: copySmsStatusColor(smsStatus.tone) }}>{smsStatus.label}</span>}
           </span>
         )}
         <button type="button" disabled={!canUndo || !isDraft} onClick={onUndo} style={chip(false)}>Undo Move</button>
@@ -458,9 +460,9 @@ export default function DesignatedCourtSheet(props: Props) {
           team1Label={readableSide(textMatch, 'A', matches).label}
           team2Label={readableSide(textMatch, 'B', matches).label}
           players={textPlayers(textMatch)}
-          isCopy={isCopy}
+          smsStatus={smsStatus}
           onClose={() => setTextMatch(null)}
-          onSend={props.onSendMatchText || (async (players) => players.map((player) => ({ playerId: player.id, status: isCopy ? 'dry_run' : 'failed', error: isCopy ? null : 'Texting is not available.' })))}
+          onSend={props.onSendMatchText || (async (players) => players.map((player) => ({ playerId: player.id, status: 'failed', error: 'Texting is not available.' })))}
         />
       )}
     </div>

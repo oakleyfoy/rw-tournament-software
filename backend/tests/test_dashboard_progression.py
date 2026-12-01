@@ -15,6 +15,7 @@ from app.models.schedule_version import ScheduleVersion
 from app.models.sms_log import SmsLog
 from app.models.team import Team
 from app.models.tournament import Tournament
+from app.models.tournament_sms_settings import TournamentSmsSettings
 from app.services.court_assignment_mode import MODE_PREASSIGNED, replace_court_assignment_modes
 from app.models.desk_day_run import DeskDayRun
 from app.services.dashboard_progression import ensure_clock_anchor, operational_simulated_at, progress_version_day, send_resolved_next_texts, set_paused, set_test_clock, start_day
@@ -260,6 +261,8 @@ def test_a_copy_uses_a_simulated_opening_clock_and_does_not_text(session: Sessio
     tournament, version, event = _build(session)
     tournament.name = "Palm Springs 2026 (Copy)"
     session.add(tournament)
+    session.flush()
+    session.add(TournamentSmsSettings(tournament_id=tournament.id, texts_enabled=False, delivery_mode="redirect", test_mode=False))
     nine = _place(session, tournament, version, event, 2, time(9, 0), _pair(session, event, ("Carol", "Olivia")), "COPY9", checked=False)
     noon = _place(session, tournament, version, event, 2, time(12, 0), _pair(session, event, ("Amy", "Holly")), "COPY12", checked=False)
     blocked = _place(session, tournament, version, event, 7, time(9, 0), _pair(session, event, ("Deana", "Katherine")), "COPY7", checked=False)

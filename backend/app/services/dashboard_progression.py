@@ -80,7 +80,7 @@ def _minutes(value: time) -> int:
 
 
 def is_tournament_copy(tournament: Tournament) -> bool:
-    """Copies keep the published dates and must not text the original players."""
+    """Copies keep the published dates and run on the simulated clock."""
     return "(Copy)" in (tournament.name or "")
 
 
@@ -606,8 +606,6 @@ def _as_aware(tournament: Tournament, value: datetime) -> datetime:
 
 def send_resolved_next_texts(session: Session, tournament: Tournament, version_id: int, match_ids: list[int]) -> None:
     """Send one next-match text per team once the next match has both teams, a time, and a court."""
-    if is_tournament_copy(tournament):
-        return
     from app.services.sms_automation import SmsAutomationEngine
 
     engine = SmsAutomationEngine(session, tournament, version_id)

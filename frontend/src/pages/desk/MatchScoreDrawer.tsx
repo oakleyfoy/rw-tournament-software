@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNod
 import { confirmSmsContact, deskPreviewNextMatches, type DeskMatchItem, type NextPreviewCard, type NextPreviewResponse } from '../../api/client'
 import { TeamPhotoThumb } from '../../components/TeamPhotoThumb'
 import MatchTextDialog, { type MatchTextPlayer, type MatchTextResult } from './MatchTextDialog'
+import { copySmsStatusColor, type CopySmsStatus } from './copySmsStatus'
 
 export type ScoreRosterPlayer = {
   id: number
@@ -46,7 +47,7 @@ export default function MatchScoreDrawer({
   isDraft,
   versionId,
   tournamentId,
-  isCopy,
+  smsStatus = null,
   completed,
   score,
   onScore,
@@ -77,7 +78,7 @@ export default function MatchScoreDrawer({
   isDraft: boolean
   versionId: number
   tournamentId: number
-  isCopy: boolean
+  smsStatus?: CopySmsStatus | null
   completed: boolean
   score: string
   onScore: (value: string) => void
@@ -189,7 +190,7 @@ export default function MatchScoreDrawer({
       return
     }
     const failed = await sendApproved(after)
-    setLocalNotice(failed > 0 ? 'Score saved. Some texts could not be sent.' : isCopy ? `Simulated ${selectedCount} texts. No SMS was sent.` : `Sent ${selectedCount} texts.`)
+    setLocalNotice(failed > 0 ? 'Score saved. Some texts could not be sent.' : `Sent ${selectedCount} texts.`)
     if (failed === 0) onComplete?.()
   }
 
@@ -197,7 +198,7 @@ export default function MatchScoreDrawer({
     if (holdForTexts && preview) {
       const failed = await sendApproved(preview)
       setHoldForTexts(false)
-      setLocalNotice(failed > 0 ? 'Score saved. Some texts could not be sent.' : isCopy ? `Simulated ${selectedCount} texts. No SMS was sent.` : `Sent ${selectedCount} texts.`)
+      setLocalNotice(failed > 0 ? 'Score saved. Some texts could not be sent.' : `Sent ${selectedCount} texts.`)
       if (failed === 0) onComplete?.()
       return
     }
@@ -209,7 +210,7 @@ export default function MatchScoreDrawer({
 
   const primaryLabel = (() => {
     if (completed && !holdForTexts) return 'Save Corrected Score'
-    const verb = isCopy ? 'Simulate' : 'Send'
+    const verb = 'Send'
     if (holdForTexts) return selectedCount ? `${verb} ${selectedCount} Text${selectedCount === 1 ? '' : 's'}` : 'No Texts'
     if (!selectedCount) return 'Finalize Match — No Texts'
     return `Finalize Match & ${verb} ${selectedCount} Text${selectedCount === 1 ? '' : 's'}`
@@ -254,7 +255,7 @@ export default function MatchScoreDrawer({
         </div>
       </div>
       <div className="match-score-body">
-        {isCopy && <div style={{ marginBottom: 10, padding: '6px 10px', borderRadius: 6, background: '#fff8e1', color: '#e65100', fontSize: 12, fontWeight: 700 }}>Test Mode — Texts Off. Nothing is sent to a real phone.</div>}
+        {smsStatus && <div style={{ marginBottom: 10, padding: '6px 10px', borderRadius: 6, background: smsStatus.tone === 'live' ? '#ffebee' : '#fff8e1', color: copySmsStatusColor(smsStatus.tone), fontSize: 12, fontWeight: 700 }}>{smsStatus.label}</div>}
         <div style={{ fontSize: 13, fontWeight: 800, color: '#263238', marginBottom: 8 }}>Select Winning Team</div>
         <div className="match-score-teams" data-testid="score-entry-photos">
           <TeamCard teamId={match.team1_id} label={preview?.cards.find((card) => card.team_id === match.team1_id)?.team_label || match.team1_display} selected={winnerId === match.team1_id} onSelect={() => onWinner(match.team1_id)} />
@@ -367,11 +368,11 @@ export default function MatchScoreDrawer({
           team1Label={match.team1_display}
           team2Label={match.team2_display}
           players={textPlayers}
-          isCopy={isCopy}
+          smsStatus={smsStatus}
           onClose={() => setTextOpen(false)}
           onSend={async (players, message) => {
             const failed = await onSendTexts(players.map((player) => ({ playerId: player.id, message })))
-            const results: MatchTextResult[] = players.map((player) => ({ playerId: player.id, status: failed ? 'failed' : (isCopy ? 'dry_run' : 'sent'), error: null }))
+            const results: MatchTextResult[] = players.map((player) => ({ playerId: player.id, status: failed ? 'failed' : 'sent', error: failed ? 'Text failed' : null }))
             return results
           }}
         />

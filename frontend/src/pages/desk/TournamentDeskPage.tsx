@@ -8,6 +8,7 @@ import {
 } from './preassignedReadyVisibility'
 import './checkinDeskLayout.css'
 import DesignatedCourtSheet from './DesignatedCourtSheet'
+import { copySmsStatus, type CopySmsStatus } from './copySmsStatus'
 import MatchScoreDrawer from './MatchScoreDrawer'
 import SimulateResultsDialog from './SimulateResultsDialog'
 import TrophyDistributionDialog from './TrophyDistributionDialog'
@@ -1122,7 +1123,7 @@ function MatchDrawer({
   allMatches,
   rosterPlayers = [],
   playerNotes = [],
-  isCopy = false,
+  smsStatus = null,
   textRoster = [],
   onSendTexts,
   onOpenTrophies,
@@ -1137,7 +1138,7 @@ function MatchDrawer({
   allMatches: DeskMatchItem[]
   rosterPlayers?: { id: number; name: string }[]
   playerNotes?: StaffNote[]
-  isCopy?: boolean
+  smsStatus?: CopySmsStatus | null
   textRoster?: Array<{ id: number; name: string; phone: string | null; consent: string | null; team: 1 | 2 }>
   onSendTexts?: (items: Array<{ playerId: number; message: string }>) => Promise<number>
   onOpenTrophies?: () => void
@@ -1369,7 +1370,7 @@ function MatchDrawer({
         isDraft={isDraft}
         versionId={versionId}
         tournamentId={tournamentId}
-        isCopy={isCopy}
+        smsStatus={smsStatus}
         completed={scoreLocked}
         score={score}
         onScore={setScore}
@@ -8642,6 +8643,7 @@ export default function TournamentDeskPage() {
   const teamPhotoLive = useOfficialTeamPhotoPolling(tid)
   const [playerNotes, setPlayerNotes] = useState<StaffNote[]>([])
   const [deskTeams, setDeskTeams] = useState<DeskTeamItem[]>([])
+  const [smsGate, setSmsGate] = useState<{ textsEnabled: boolean; deliveryMode: string } | null>(null)
   const [sheetNotes, setSheetNotes] = useState<{ players: { id: number; name: string; team?: 1 | 2 }[]; teamNotes: { label: string; body: string }[]; teamLabels?: { 1: string; 2: string } } | null>(null)
   const rememberNotes = (rows: Array<{ id: number; player_id: number; player_name?: string; body: string; created_at: string; created_by_name: string | null; updated_at?: string | null; updated_by_name?: string | null }>) => {
     setPlayerNotes(rows.map((row) => ({
@@ -8675,6 +8677,15 @@ export default function TournamentDeskPage() {
     if (!tid) return
     void getDeskTeams(tid).then(setDeskTeams).catch(() => undefined)
   }, [tid, rosterReloadKey])
+  useEffect(() => {
+    if (!tid) return
+    let cancelled = false
+    void getSmsSettings(tid).then((settings) => {
+      if (cancelled) return
+      setSmsGate({ textsEnabled: Boolean(settings.texts_enabled), deliveryMode: settings.delivery_mode || 'live' })
+    }).catch(() => undefined)
+    return () => { cancelled = true }
+  }, [tid, activeTab])
 
   const applyReadyQueueResponse = useCallback((resp: ReadyQueueResponse) => {
     setData((prev) => {
@@ -9855,6 +9866,7 @@ export default function TournamentDeskPage() {
     ? Number(testClock.slice(0, 2)) * 60 + Number(testClock.slice(3, 5))
     : (scheduleIsToday ? scheduleNowMinutes : null)
   const tournamentIsCopy = (data.tournament_name || '').includes('(Copy)')
+  const copySms = tournamentIsCopy && smsGate ? copySmsStatus(smsGate.textsEnabled, smsGate.deliveryMode) : null
 
   const handleCourtSheetStart = async (matchId: number) => {
     if (!tid || !data || !isDraft) return
@@ -11028,6 +11040,7 @@ export default function TournamentDeskPage() {
               onStartDay={() => { void handleDashboardDay(selectedScheduleDay, 'start') }}
               onSetPaused={(paused) => { void handleDashboardDay(selectedScheduleDay, paused ? 'pause' : 'resume') }}
               isCopy={tournamentIsCopy}
+              smsStatus={copySms}
               testClock={testClock}
               simulatedAt={selectedDayRun?.simulated_at || null}
               serverNow={selectedDayRun?.server_now || null}
@@ -11052,7 +11065,6 @@ export default function TournamentDeskPage() {
                 team.player2_id ? { id: team.player2_id, name: team.player2_name || 'Player 2', phone: team.player2_cellphone, consent: team.player2_sms_consent, slot: 2 as const } : null,
               ].filter((player): player is { id: number; name: string; phone: string | null; consent: string | null | undefined; slot: 1 | 2 } => player != null)]))}
               onSendMatchText={async (players, message) => {
-                if (tournamentIsCopy) return players.map((player) => ({ playerId: player.id, status: 'dry_run', error: null }))
                 if (!tid) return []
                 const results: Array<{ playerId: number; status: string; error: string | null }> = []
                 const seen = new Set<string>()
@@ -11070,7 +11082,12 @@ export default function TournamentDeskPage() {
                   try {
                     const response = await sendSmsPlayer(tid, player.id, { message })
                     const row = response.results[0]
-                    results.push({ playerId: player.id, status: row?.status || (response.sent > 0 ? 'sent' : 'failed'), error: row?.error || null })
+                    const blocked = !row && response.sent === 0
+                    results.push({
+                      playerId: player.id,
+                      status: row?.status || (response.sent > 0 ? 'sent' : 'failed'),
+                      error: row?.error || (blocked ? 'All Texting is off' : null),
+                    })
                   } catch (error) {
                     results.push({ playerId: player.id, status: 'failed', error: error instanceof Error ? error.message : 'Text failed' })
                   }
@@ -11361,7 +11378,7 @@ export default function TournamentDeskPage() {
             isDraft={isDraft}
             versionId={data.version_id}
             tournamentId={tid!}
-            isCopy={tournamentIsCopy}
+            smsStatus={copySms}
             onClose={() => setDrawerMatch(null)}
             onRefreshKeepOpen={() => handleRefresh()}
             onRefreshAndClose={() => {
@@ -11371,7 +11388,7 @@ export default function TournamentDeskPage() {
             allMatches={data.matches}
             onOpenTrophies={() => setTrophyOpen(true)}
             onSendTexts={async (items) => {
-              if (tournamentIsCopy || tid == null) return 0
+              if (tid == null) return 0
               let failed = 0
               for (const item of items) {
                 try {

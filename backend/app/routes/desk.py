@@ -4682,10 +4682,8 @@ def finalize_match(
 
     sms_preview = None
     try:
-        from app.services.dashboard_progression import is_tournament_copy
-
         automation = SmsAutomationEngine(session, tournament, payload.version_id)
-        if payload.send_automation_texts and not is_tournament_copy(tournament):
+        if payload.send_automation_texts:
             automation.send_match_finalized_texts(match)
         elif preassigned_day or payload.include_sms_preview:
             preview_data = automation.preview_match_finalized_texts(match, for_confirmation=True)
@@ -4703,7 +4701,7 @@ def finalize_match(
                     if preview_data.get("disabled_reason") is not None
                     else None
                 ),
-                test_only=is_tournament_copy(tournament),
+                test_only=False,
                 recipients=[
                     FinalizeSmsPreviewRecipient(
                         team_id=row.get("team_id"),
@@ -4828,19 +4826,6 @@ def send_finalize_match_sms(
         raise HTTPException(status_code=400, detail="Match does not belong to this version")
     if (match.runtime_status or "SCHEDULED").upper() != "FINAL":
         raise HTTPException(status_code=400, detail="Match must be finalized before sending post-match SMS")
-
-    from app.services.dashboard_progression import is_tournament_copy
-
-    if is_tournament_copy(tournament):
-        return FinalizeSmsSendResponse(
-            total=0,
-            sent=0,
-            failed=0,
-            skipped_no_phone=0,
-            skipped_test_mode=0,
-            message_type="post_match_next",
-            results=[],
-        )
 
     try:
         automation = SmsAutomationEngine(session, tournament, payload.version_id)
