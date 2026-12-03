@@ -1293,6 +1293,15 @@ def _place_replacements_in_vacated_slots(
         )
 
 
+def _vacated_slot_was_filled(session: Session, slot: _VacatedDrawSlot) -> bool:
+    match = session.get(Match, slot.match_id)
+    if match is None:
+        return False
+    if slot.side == "A":
+        return match.team_a_id is not None
+    return match.team_b_id is not None
+
+
 def _place_existing_teams_in_open_capacity(
     session: Session,
     *,
@@ -1302,12 +1311,12 @@ def _place_existing_teams_in_open_capacity(
     result: RosterProjectionResult,
     skip_event_ids: Optional[set[int]] = None,
 ) -> None:
-    """Put active source teams that never reached the draw into sides that were already empty.
+    """Put current RW-OS teams that are not in the draw into open entry sides.
 
-    Slots cleared by a withdrawal in this same refresh stay reserved for a new or returning team.
-    Occupied sides are not moved.
+    A side cleared because that team is no longer in the draw is open for these teams.
+    A side a new team already took in this refresh stays taken. Occupied sides are not moved.
     """
-    reserved = {(slot.match_id, slot.side) for slot in vacated}
+    reserved = {(slot.match_id, slot.side) for slot in vacated if _vacated_slot_was_filled(session, slot)}
     rows = session.exec(
         select(Team).join(Event).where(Event.tournament_id == tournament_id, Team.source_team_key.is_not(None))
     ).all()

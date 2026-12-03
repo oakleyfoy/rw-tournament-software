@@ -476,13 +476,18 @@ export function DeskRwOsRefresh({
             {phase === 'preview' && current && preview?.rosterSummary?.synchronized === false && (
               <>
                 <h2 style={{ marginTop: 0 }}>Roster Discrepancies Remain</h2>
-                <p>No new RW-OS download changes were found. The tournament roster still does not match.</p>
+                <p>
+                  No new RW-OS download changes were found. Players who are on the roster but not in the draw will replace teams that are no longer in the draws.
+                </p>
                 <ul>
                   {rosterSummaryLines(preview.rosterSummary).map((line) => (
                     <li key={line}>{line}</li>
                   ))}
                 </ul>
-                <button type="button" onClick={close}>Close</button>
+                <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+                  <button type="button" onClick={close}>Close</button>
+                  <button type="button" onClick={apply}>Update the draw</button>
+                </div>
               </>
             )}
             {phase === 'preview' && current && preview?.rosterSummary?.synchronized !== false && (

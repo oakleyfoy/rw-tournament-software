@@ -163,9 +163,14 @@ def test_check_repairs_local_rating_email_and_phone_when_the_snapshot_is_unchang
     team.player1_cellphone = "000"
     session.add(team)
     session.commit()
-    _patch_refresh(monkeypatch, [_payload(958, ready.field)])
+    _patch_refresh(monkeypatch, [_payload(958, ready.field), _payload(958, ready.field)])
 
-    result = _post_refresh(client, ready.imported.id, apply=False)
+    preview = _post_refresh(client, ready.imported.id, apply=False)
+    assert preview["applied"] is False
+    session.expire_all()
+    assert session.get(Team, team.id).player1_cellphone == "000"
+
+    result = _post_refresh(client, ready.imported.id, apply=True)
 
     assert result["applied"] is True
     assert result["diff"]["addedTeams"] == []
@@ -187,7 +192,7 @@ def test_check_auto_adds_a_new_rw_os_team_without_rebuild(client: TestClient, se
     assert addition.team_key not in _teams_by_key(session, ready.imported.tournament_id)
     _patch_refresh(monkeypatch, [_payload(959, current, version="with-new-team")])
 
-    result = _post_refresh(client, ready.imported.id, apply=False)
+    result = _post_refresh(client, ready.imported.id, apply=True)
 
     assert result["applied"] is True
     assert {team["teamKey"] for team in result["diff"]["addedTeams"]} == {addition.team_key}
@@ -213,7 +218,7 @@ def test_check_writes_new_team_withdrawal_contacts_and_ratings(client: TestClien
     refreshed.append(replacement)
     _patch_refresh(monkeypatch, [_payload(951, refreshed, version="preview")])
 
-    result = _post_refresh(client, ready.imported.id, apply=False)
+    result = _post_refresh(client, ready.imported.id, apply=True)
 
     assert result["applied"] is True
     diff = result["diff"]
@@ -498,7 +503,7 @@ def test_case_a_stale_draw_reconciles_on_check_without_a_new_rw_os_change(
     before_filled = {match.id: (match.team_a_id, match.team_b_id) for match in ready.filled}
     _patch_refresh(monkeypatch, [_payload(960, ready.field)])
 
-    result = _post_refresh(client, ready.imported.id, apply=False)
+    result = _post_refresh(client, ready.imported.id, apply=True)
 
     assert result["diff"]["changed"] is True
     assert result["diff"]["addedTeams"] == []
@@ -526,7 +531,7 @@ def test_case_b_stale_event_and_draw_reconcile_on_check(client: TestClient, sess
     assert len(_draw_participant_ids(session, ready.event.id)) == 20
     _patch_refresh(monkeypatch, [_payload(961, current)])
 
-    result = _post_refresh(client, ready.imported.id, apply=False)
+    result = _post_refresh(client, ready.imported.id, apply=True)
 
     assert result["diff"]["changed"] is True
     assert result["diff"]["addedTeams"] == []
@@ -551,7 +556,7 @@ def test_case_c_withdrawn_team_still_in_the_draw_is_not_current(client: TestClie
     _store_snapshot(session, ready.imported, 962, remaining)
     _patch_refresh(monkeypatch, [_payload(962, remaining)])
 
-    result = _post_refresh(client, ready.imported.id, apply=False)
+    result = _post_refresh(client, ready.imported.id, apply=True)
 
     assert result["diff"]["changed"] is True
     assert result["diff"]["withdrawnTeams"] == []
@@ -584,7 +589,7 @@ def test_case_c_protected_withdrawal_returns_a_conflict_instead_of_current(
     _store_snapshot(session, ready.imported, 963, remaining)
     _patch_refresh(monkeypatch, [_payload(963, remaining)])
 
-    result = _post_refresh(client, ready.imported.id, apply=False)
+    result = _post_refresh(client, ready.imported.id, apply=True)
 
     assert result["diff"]["changed"] is True
     assert result["applied"] is True
@@ -621,7 +626,7 @@ def test_case_e_second_check_after_reconciliation_is_a_noop(client: TestClient, 
     ready = _mixed_draw(client, session, 965, roster_count=24, placed_count=20)
     _patch_refresh(monkeypatch, [_payload(965, ready.field)])
 
-    first = _post_refresh(client, ready.imported.id, apply=False)
+    first = _post_refresh(client, ready.imported.id, apply=True)
     assert first["applied"] is True
     assert first["rosterProjection"]["reconciled"]["drawSlotsReplaced"] == 4
     session.expire_all()
@@ -722,7 +727,7 @@ def test_real_wf24_draw_materializes_four_missing_teams(client: TestClient, sess
     _store_snapshot(session, imported, 970, field)
     _patch_refresh(monkeypatch, [_payload(970, field)])
 
-    result = _post_refresh(client, imported.id, apply=False)
+    result = _post_refresh(client, imported.id, apply=True)
 
     assert result["applied"] is True
     assert result["rosterProjection"]["created"]["teams"] == 4
@@ -777,7 +782,7 @@ def test_defaulted_teams_outside_rank_are_reactivated_into_wf24_seed_sides(
     assert len(_active_keys(session, event.id)) == 20
     _patch_refresh(monkeypatch, [_payload(971, field)])
 
-    result = _post_refresh(client, imported.id, apply=False)
+    result = _post_refresh(client, imported.id, apply=True)
 
     assert result["rosterProjection"]["created"]["teams"] == 0
     assert result["rosterProjection"]["reconciled"]["drawSlotsReplaced"] == 4
@@ -809,7 +814,7 @@ def test_active_unplaced_teams_fill_real_wf24_seed_sides(client: TestClient, ses
     assert len(_draw_participant_ids(session, event.id)) == 20
     _patch_refresh(monkeypatch, [_payload(972, field)])
 
-    result = _post_refresh(client, imported.id, apply=False)
+    result = _post_refresh(client, imported.id, apply=True)
 
     assert result["rosterProjection"]["created"]["teams"] == 0
     assert result["rosterProjection"]["reconciled"]["drawSlotsReplaced"] == 4
@@ -849,7 +854,7 @@ def test_full_wf24_draw_without_open_sides_does_not_claim_success(client: TestCl
     assert len(_draw_participant_ids(session, event.id)) == 20
     _patch_refresh(monkeypatch, [_payload(973, field)])
 
-    result = _post_refresh(client, imported.id, apply=False)
+    result = _post_refresh(client, imported.id, apply=True)
 
     failed = _incomplete(result)
     assert len(failed) == 1
@@ -952,7 +957,7 @@ def test_production_mixed_identities_reconcile_onto_the_24_team_event(
     assert len(_draw_participant_ids(session, ready.event.id)) == 19
     _patch_refresh(monkeypatch, [_payload(980, ready.field)])
 
-    result = _post_refresh(client, ready.imported.id, apply=False)
+    result = _post_refresh(client, ready.imported.id, apply=True)
 
     projection = result["rosterProjection"]
     assert projection["created"]["teams"] == 5
@@ -984,7 +989,7 @@ def test_production_mixed_identities_match_when_partner_order_is_reversed(
     assert len(_active_keys(session, ready.event.id)) == 19
     _patch_refresh(monkeypatch, [_payload(981, ready.field)])
 
-    result = _post_refresh(client, ready.imported.id, apply=False)
+    result = _post_refresh(client, ready.imported.id, apply=True)
 
     projection = result["rosterProjection"]
     assert projection["created"]["teams"] == 0
@@ -1017,7 +1022,7 @@ def test_production_mixed_event_stays_complete_when_entry_sides_are_protected(
     session.commit()
     _patch_refresh(monkeypatch, [_payload(982, ready.field)])
 
-    result = _post_refresh(client, ready.imported.id, apply=False)
+    result = _post_refresh(client, ready.imported.id, apply=True)
 
     assert result["rosterProjection"]["created"]["teams"] == 5
     assert result["rosterProjection"]["reconciled"]["drawSlotsReplaced"] == 0
@@ -1102,7 +1107,7 @@ def test_refresh_repairs_darlene_seed_without_moving_the_draw(client: TestClient
     before_assignments = _assignment_ids(session, ready.imported.tournament_id)
     _patch_refresh(monkeypatch, [_payload(983, ready.field)])
 
-    result = _post_refresh(client, ready.imported.id, apply=False)
+    result = _post_refresh(client, ready.imported.id, apply=True)
 
     projection = result["rosterProjection"]
     assert projection["created"]["teams"] == 0
@@ -1140,7 +1145,7 @@ def test_refresh_reorders_seeds_without_moving_draw_positions(client: TestClient
     before_sides = _match_sides(session, ready.event.id)
     _patch_refresh(monkeypatch, [_payload(984, ready.field)])
 
-    result = _post_refresh(client, ready.imported.id, apply=False)
+    result = _post_refresh(client, ready.imported.id, apply=True)
 
     assert result["rosterProjection"]["created"]["teams"] == 0
     assert result["rosterProjection"]["reconciled"]["drawSlotsReplaced"] == 0
@@ -1185,7 +1190,7 @@ def test_structural_placeholders_are_not_withdrawal_warnings(client: TestClient,
     _store_snapshot(session, ready.imported, 985, refreshed)
     _patch_refresh(monkeypatch, [_payload(985, refreshed)])
 
-    result = _post_refresh(client, ready.imported.id, apply=False)
+    result = _post_refresh(client, ready.imported.id, apply=True)
 
     warnings = result["rosterProjection"]["warnings"]
     messages = " ".join(item["message"] for item in warnings)
@@ -1196,3 +1201,85 @@ def test_structural_placeholders_are_not_withdrawal_warnings(client: TestClient,
     match = session.get(Match, ready.match.id)
     assert match.team_a_id == _teams_by_key(session, ready.imported.tournament_id)[replacement.team_key].id
     assert match.match_code == "WF_R1_01"
+
+
+def test_mixed_players_already_on_the_roster_replace_teams_that_left_the_draw(
+    client: TestClient, session: Session, monkeypatch
+):
+    """Four mixed players are on the event but not in a full draw. They take the spots of the two teams that left."""
+    field = _mixed_field(4)
+    imported = _import_payload(session, 990, field)
+    _approve(client, imported.id, {"mixed": "4"})
+    session.expire_all()
+    imported = session.get(TournamentImport, imported.id)
+    event = session.exec(select(Event).where(Event.tournament_id == imported.tournament_id)).one()
+    live = _teams_by_key(session, imported.tournament_id)
+    ordered = [live[team.team_key] for team in field]
+    version = ScheduleVersion(tournament_id=imported.tournament_id, version_number=1, status="draft")
+    session.add(version)
+    session.commit()
+    session.refresh(version)
+    _wf_r1_match(
+        session,
+        tournament_id=imported.tournament_id,
+        event=event,
+        version=version,
+        sequence=1,
+        team_a=ordered[0],
+        team_b=ordered[1],
+    )
+    _wf_r1_match(
+        session,
+        tournament_id=imported.tournament_id,
+        event=event,
+        version=version,
+        sequence=2,
+        team_a=ordered[2],
+        team_b=ordered[3],
+    )
+    additions = _mixed_field(2, start_id=1900, start_rating=6.0)
+    for snapshot, seed in zip(additions, (5, 6)):
+        snapshot.full_name = f"Incoming {snapshot.team_key}"
+        snapshot.display_name = f"In {snapshot.team_key}"
+        session.add(
+            Team(
+                event_id=event.id,
+                name=snapshot.full_name,
+                display_name=snapshot.display_name,
+                seed=seed,
+                rating=snapshot.team_rating,
+                source_team_key=snapshot.team_key,
+                player1_rw_id=snapshot.player1.rw_id,
+                player2_rw_id=snapshot.player2.rw_id,
+                is_defaulted=False,
+            )
+        )
+    session.commit()
+    current = [SnapshotTeam.from_dict(team.to_dict()) for team in field[:2]] + additions
+    _store_snapshot(session, imported, 990, current)
+    participants_before = _draw_participant_ids(session, event.id)
+    incoming_ids = {
+        team.id
+        for team in session.exec(select(Team).where(Team.event_id == event.id)).all()
+        if team.source_team_key in {snapshot.team_key for snapshot in additions}
+    }
+    assert len(participants_before) == 4
+    assert incoming_ids.isdisjoint(participants_before)
+    _patch_refresh(monkeypatch, [_payload(990, current)])
+
+    result = _post_refresh(client, imported.id, apply=True)
+
+    assert result["rosterProjection"]["created"]["teams"] == 0
+    assert result["rosterProjection"]["reconciled"]["withdrawnTeams"] == 2
+    assert result["rosterProjection"]["reconciled"]["drawSlotsReplaced"] == 2
+    session.expire_all()
+    participants = _draw_participant_ids(session, event.id)
+    after = _teams_by_key(session, imported.tournament_id)
+    for snapshot in additions:
+        assert after[snapshot.team_key].id in participants
+    for team in ordered[2:]:
+        stored = session.get(Team, team.id)
+        assert stored.is_defaulted is True
+        assert stored.id not in participants
+    for team in ordered[:2]:
+        assert session.get(Team, team.id).id in participants
