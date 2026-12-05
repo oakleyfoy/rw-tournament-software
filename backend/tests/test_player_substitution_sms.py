@@ -533,10 +533,16 @@ def test_name_only_sub_uses_existing_player_phone_not_replaced_partner(client, s
     )
     assert updated.status_code == 200
 
-    phones = _preview_phones(client, tournament.id, f"preview/event/{mixed.id}")
-    assert MARY_E164 in phones
-    assert MIXED_PARTNER_E164 in phones
+    resp = client.post(
+        f"/api/tournaments/{tournament.id}/sms/preview/event/{mixed.id}",
+        json={"message": "Eligibility preview only"},
+    )
+    assert resp.status_code == 200
+    phones = {phone for row in resp.json()["recipients"] for phone in row["phones"]}
+    # "Darlene" is not a confirmed full name, so Jane's stored number is not sent.
+    assert MARY_E164 not in phones
     assert JANE_E164 not in phones
+    assert resp.json()["needs_review"]
     assert _sms_log_count(session, tournament.id) == 0
 
 

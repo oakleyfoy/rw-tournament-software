@@ -49,14 +49,14 @@ def setup_tournament_with_teams(session: Session):
     teams = [
         Team(
             event_id=event.id,
-            name="Dee Dee / Mike",
+            name="Dee Dee Worley / Mike Smith",
             seed=1,
             p1_cell="9013593035",
             p2_cell="5551112222",
         ),
         Team(
             event_id=event.id,
-            name="Yuki / Sal",
+            name="Yuki Tanaka / Sal Rivera",
             seed=2,
             p1_cell="5553334444",
             p2_cell=None,
@@ -68,6 +68,9 @@ def setup_tournament_with_teams(session: Session):
     session.commit()
     for team in teams:
         session.refresh(team)
+    from tests.sms_contacts import confirm_filled_slots
+
+    confirm_filled_slots(session, tournament.id, teams)
     return tournament, event, teams
 
 

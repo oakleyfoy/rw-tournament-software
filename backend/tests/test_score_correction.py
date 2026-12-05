@@ -92,6 +92,27 @@ def test_same_winner_correction_keeps_match_completed(client, session: Session):
     assert winner_stats["games_lost"] == 5
 
 
+def test_same_winner_correction_fills_a_draw_slot_the_finish_missed(client, session: Session):
+    tournament, _version, _event, teams, _matches = _setup_tournament_with_matches(session)
+    draft_id, first, downstream = _draft(client, tournament.id)
+    _finalize(client, tournament.id, draft_id, first, "8-5", first["team1_id"])
+    session.expire_all()
+    missed = session.get(Match, downstream["match_id"])
+    missed.team_a_id = None
+    session.add(missed)
+    session.commit()
+
+    corrected = client.patch(
+        f"/api/desk/tournaments/{tournament.id}/matches/{first['match_id']}/correct",
+        json={"version_id": draft_id, "score": "8-5", "winner_team_id": first["team1_id"]},
+    )
+    assert corrected.status_code == 200, corrected.text
+    filled = {update["match_id"]: update for update in corrected.json()["downstream_updates"]}
+    assert filled[downstream["match_id"]]["team_id"] == teams[0].id
+    session.expire_all()
+    assert session.get(Match, downstream["match_id"]).team_a_id == teams[0].id
+
+
 def test_winner_change_does_not_rewrite_started_match(client, session: Session):
     tournament, _version, _event, teams, _matches = _setup_tournament_with_matches(session)
     draft_id, first, downstream = _draft(client, tournament.id)

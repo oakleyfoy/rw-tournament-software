@@ -39,7 +39,8 @@ def test_post_match_next_includes_winner_when_next_slot_is_earlier_same_day(sess
     session.add(ev)
     session.flush()
 
-    teams = [Team(event_id=ev.id, name=f"T{i}", seed=i, display_name=f"T{i}") for i in range(1, 5)]
+    names = ["Amy One", "Bea Two", "Cara Three", "Dina Four"]
+    teams = [Team(event_id=ev.id, name=name, seed=i, display_name=name) for i, name in enumerate(names, start=1)]
     session.add_all(teams)
     session.flush()
     ta, tb, tc, td = teams
@@ -150,6 +151,9 @@ def test_post_match_next_includes_winner_when_next_slot_is_earlier_same_day(sess
     tb.player1_cellphone = "9015550102"
     session.add_all([ta, tb])
     session.commit()
+    from tests.sms_contacts import confirm_filled_slots
+
+    confirm_filled_slots(session, t.id, [ta, tb])
 
     eng = SmsAutomationEngine(session, t, v.id)
     preview = eng.preview_match_finalized_texts(m_semi)

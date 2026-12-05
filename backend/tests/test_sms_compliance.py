@@ -57,6 +57,10 @@ def setup_tournament_team(session: Session):
     session.add(team)
     session.commit()
     session.refresh(team)
+    from tests.sms_contacts import confirm_filled_slots
+
+    confirm_filled_slots(session, tournament.id, [team])
+    session.refresh(team)
     return tournament, event, team
 
 

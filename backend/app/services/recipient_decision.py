@@ -1,9 +1,9 @@
 """Who may receive a tournament text.
 
 Registration already gives permission for tournament messages. This decision
-only checks that the number belongs to the player. A verified RW id is enough
-even when the team label shows a first name. A stored slot number is not
-verified when RW-OS cannot confirm it.
+checks that the number belongs to the player. A verified RW id is enough
+even when the team label shows a first name. When RW-OS has no contact to
+compare, the cellphone already stored on the team is the number to text.
 """
 
 from __future__ import annotations
@@ -39,6 +39,15 @@ def _identifier(value: Optional[str]) -> str:
 def _has_surname(value: Optional[str]) -> bool:
     given, surname = name_identity(value)
     return bool(given and surname)
+
+
+def _slot_player_accepts_stored_phone(identity_name: str, player_name: Optional[str]) -> bool:
+    """The linked player is this slot, so the team cell can be texted."""
+    if roster_names_match(identity_name, player_name):
+        return True
+    slot_given, _slot_last = name_identity(identity_name)
+    player_given, player_last = name_identity(player_name)
+    return bool(slot_given and player_given and slot_given == player_given and not player_last)
 
 
 def _surnames_conflict(left: Optional[str], right: Optional[str]) -> bool:
@@ -126,6 +135,8 @@ def decide_recipient(
         return ("present", confirmed, "")
     if player_matches and confirmed and stored and stored != confirmed:
         return ("conflict", None, "Team-slot phone does not match the confirmed player.")
+    if stored and not authority and _slot_player_accepts_stored_phone(identity_name, player_name):
+        return ("present", stored, "")
     if stored and not authority:
         return ("unverified", None, "Team-slot phone cannot be verified. RW-OS data is unavailable.")
     if stored:

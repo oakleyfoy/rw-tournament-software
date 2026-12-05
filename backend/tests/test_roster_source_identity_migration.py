@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -26,7 +27,12 @@ def _run_alembic(db_path: Path, action: str, revision: str) -> None:
     ini_path = (BACKEND_ROOT / "alembic.ini").as_posix()
     script_location = (BACKEND_ROOT / "alembic").as_posix()
     url = f"sqlite:///{db_path.as_posix()}"
+    local_root = BACKEND_ROOT.resolve().as_posix()
     runner = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        f"local = Path({local_root!r}).resolve()\n"
+        "sys.path = [entry for entry in sys.path if not entry or Path(entry).resolve() != local]\n"
         "from alembic import command\n"
         "from alembic.config import Config\n"
         f"config = Config({ini_path!r})\n"
@@ -34,12 +40,15 @@ def _run_alembic(db_path: Path, action: str, revision: str) -> None:
         f"config.set_main_option('sqlalchemy.url', {url!r})\n"
         f"command.{action}(config, {revision!r})\n"
     )
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
     completed = subprocess.run(
         [sys.executable, "-c", runner],
         cwd=str(db_path.parent),
         capture_output=True,
         text=True,
         check=False,
+        env=env,
     )
     if completed.returncode != 0:
         raise AssertionError(

@@ -5062,11 +5062,13 @@ def correct_match(
     session.commit()
     session.refresh(match)
 
+    # A same-winner correction still has to fill any draw slot the original
+    # finalize missed. Advancement only writes an empty slot, so a slot that
+    # already has the right team is left alone.
     adv_result: Dict[str, Any] = {"downstream_updates": [], "warnings": warnings}
-    if winner_changed:
-        adv = apply_advancement_with_details(session, match.id)
-        adv_result["downstream_updates"] = adv.get("downstream_updates", [])
-        adv_result["warnings"].extend(adv.get("warnings", []))
+    adv = apply_advancement_with_details(session, match.id)
+    adv_result["downstream_updates"] = adv.get("downstream_updates", [])
+    adv_result["warnings"].extend(adv.get("warnings", []))
 
     desk_item = _match_to_desk_item(match, session, tournament)
 

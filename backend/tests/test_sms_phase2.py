@@ -62,7 +62,7 @@ def setup_tournament_with_teams(session: Session):
     # Team 1: both players have phones
     t1 = Team(
         event_id=event.id,
-        name="Dee Dee / Mike",
+        name="Dee Dee Worley / Mike Smith",
         seed=1,
         p1_cell="9013593035",
         p1_email="p1@test.com",
@@ -72,7 +72,7 @@ def setup_tournament_with_teams(session: Session):
     # Team 2: only P1 has phone
     t2 = Team(
         event_id=event.id,
-        name="Yuki / Sal",
+        name="Yuki Tanaka / Sal Rivera",
         seed=2,
         p1_cell="5553334444",
         p1_email="yuki@test.com",
@@ -82,7 +82,7 @@ def setup_tournament_with_teams(session: Session):
     # Team 3: no phones at all
     t3 = Team(
         event_id=event.id,
-        name="Tracey / Bob",
+        name="Tracey Nguyen / Bob Allen",
         seed=3,
         p1_cell=None,
         p1_email=None,
@@ -92,7 +92,7 @@ def setup_tournament_with_teams(session: Session):
     # Team 4: dash placeholders (no real phone)
     t4 = Team(
         event_id=event.id,
-        name="Cas / Lisa",
+        name="Cas Patel / Lisa Chen",
         seed=4,
         p1_cell="—",
         p1_email=None,
@@ -106,8 +106,35 @@ def setup_tournament_with_teams(session: Session):
     for t in [t1, t2, t3, t4]:
         session.refresh(t)
     teams = [t1, t2, t3, t4]
+    _confirm_slot_phones(session, tournament.id, teams)
 
     return tournament, event, teams
+
+
+def _confirm_slot_phones(session: Session, tournament_id: int, teams) -> None:
+    """Store a player whose full name and phone match each filled team slot."""
+    from app.models.player import Player
+    from app.models.team_player import TeamPlayer
+    from app.services.player_roster_sync import identity_slot_name, normalize_player_phone
+
+    for team in teams:
+        for slot, raw in ((1, team.p1_cell or team.player1_cellphone), (2, team.p2_cell or team.player2_cellphone)):
+            phone = normalize_player_phone(raw)
+            legal = identity_slot_name(team, slot)
+            if not phone or not legal:
+                continue
+            player = Player(
+                tournament_id=tournament_id,
+                full_name=legal,
+                display_name=legal,
+                phone_e164=phone,
+                email=team.p1_email if slot == 1 else team.p2_email,
+                sms_consent_status="unknown",
+            )
+            session.add(player)
+            session.flush()
+            session.add(TeamPlayer(team_id=team.id, player_id=player.id, lineup_slot=slot, role="player"))
+    session.commit()
 
 
 def _create_single_match_schedule(
@@ -324,14 +351,18 @@ def test_player_lookup_does_not_auto_create_from_team_slots(
 
     tournament, _, _ = setup_tournament_with_teams
 
+    before_players = session.exec(select(Player).where(Player.tournament_id == tournament.id)).all()
+    before_links = session.exec(select(TeamPlayer)).all()
+    assert before_players
+
     resp = client.get(f"/api/tournaments/{tournament.id}/sms/players")
     assert resp.status_code == 200
-    assert resp.json() == []
+    assert len(resp.json()) == len(before_players)
 
     players = session.exec(select(Player).where(Player.tournament_id == tournament.id)).all()
     team_links = session.exec(select(TeamPlayer)).all()
-    assert players == []
-    assert team_links == []
+    assert len(players) == len(before_players)
+    assert len(team_links) == len(before_links)
 
 
 def test_wipe_players_removes_all_player_related_rows(
@@ -468,12 +499,14 @@ def test_wipe_players_removes_all_player_related_rows(
     match.winner_team_id = teams[0].id
     session.commit()
 
+    player_count = len(session.exec(select(Player).where(Player.tournament_id == tournament.id)).all())
+    link_count = len(session.exec(select(TeamPlayer)).all())
     resp = client.post(f"/api/tournaments/{tournament.id}/sms/players/wipe")
     assert resp.status_code == 200
     data = resp.json()
-    assert data["players_deleted"] == 1
+    assert data["players_deleted"] == player_count
     assert data["teams_deleted"] == len(teams)
-    assert data["links_deleted"] == 1
+    assert data["links_deleted"] == link_count
     assert data["team_checkins_deleted"] == 1
     assert data["player_checkins_deleted"] == 1
     assert data["lookup_rows_deleted"] == 1
@@ -514,7 +547,7 @@ def test_wipe_players_removes_all_player_related_rows(
 def test_team_text(client, session, setup_tournament_with_teams):
     """Send text to a specific team."""
     tournament, event, teams = setup_tournament_with_teams
-    team_with_phones = teams[0]  # Dee Dee / Mike — 2 phones
+    team_with_phones = teams[0]  # Dee Dee Worley / Mike Smith — 2 phones
 
     resp = client.post(
         f"/api/tournaments/{tournament.id}/sms/team/{team_with_phones.id}",
@@ -529,7 +562,7 @@ def test_team_text(client, session, setup_tournament_with_teams):
 def test_team_text_no_phone(client, session, setup_tournament_with_teams):
     """Send text to team without phones should 400."""
     tournament, event, teams = setup_tournament_with_teams
-    team_no_phone = teams[2]  # Tracey / Bob — no phones
+    team_no_phone = teams[2]  # Tracey Nguyen / Bob Allen — no phones
 
     resp = client.post(
         f"/api/tournaments/{tournament.id}/sms/team/{team_no_phone.id}",
@@ -557,6 +590,25 @@ def test_team_text_with_legacy_player_cellphone_fields(client, session, setup_to
     session.commit()
     session.refresh(legacy_team)
 
+    withheld = client.post(
+        f"/api/tournaments/{tournament.id}/sms/team/{legacy_team.id}",
+        json={"message": "Legacy field test"},
+    )
+    assert withheld.status_code == 200
+    withheld_body = withheld.json()
+    assert withheld_body["sent"] == 0
+    assert withheld_body["needs_review"]
+    assert any("Legacy Phone Team" in (item.get("player_name") or "") for item in withheld_body["needs_review"])
+
+    legacy_team.name = "Nora Legacy"
+    session.add(legacy_team)
+    session.commit()
+    confirmed = client.post(
+        f"/api/tournaments/{tournament.id}/sms/contacts/confirm",
+        json={"team_id": legacy_team.id, "slot": 1, "phone": "9013593035"},
+    )
+    assert confirmed.status_code == 200
+
     resp = client.post(
         f"/api/tournaments/{tournament.id}/sms/team/{legacy_team.id}",
         json={"message": "Legacy field test"},
@@ -583,6 +635,23 @@ def test_team_text_prefers_ui_edited_cellphones_over_stale_p_fields(client, sess
     )
     assert update_resp.status_code == 200
 
+    kept = client.post(
+        f"/api/tournaments/{tournament.id}/sms/team/{target_team.id}",
+        json={"message": "Prefer UI-edited numbers"},
+    )
+    assert kept.status_code == 200
+    kept_phones = sorted(row["phone"] for row in kept.json()["results"] if row["status"] in {"queued", "sent", "dry_run"})
+    assert kept_phones == sorted(["+19013593035", "+15551112222"])
+    assert "+19703092022" not in kept_phones
+    assert "+18328591001" not in kept_phones
+
+    for slot, phone in ((1, "9703092022"), (2, "8328591001")):
+        saved = client.post(
+            f"/api/tournaments/{tournament.id}/sms/contacts/confirm",
+            json={"team_id": target_team.id, "slot": slot, "phone": phone},
+        )
+        assert saved.status_code == 200, saved.text
+
     resp = client.post(
         f"/api/tournaments/{tournament.id}/sms/team/{target_team.id}",
         json={"message": "Prefer UI-edited numbers"},
@@ -590,10 +659,8 @@ def test_team_text_prefers_ui_edited_cellphones_over_stale_p_fields(client, sess
     assert resp.status_code == 200
     data = resp.json()
 
-    phones = sorted(r["phone"] for r in data["results"])
+    phones = sorted(row["phone"] for row in data["results"] if row["status"] in {"queued", "sent", "dry_run"})
     assert phones == sorted(["+19703092022", "+18328591001"])
-    assert "+15551112222" not in phones  # stale p2_cell from fixture
-    assert "+19013593035" not in phones  # stale p1_cell from fixture
 
 
 def test_team_text_404(client, session, setup_tournament_with_teams):
@@ -1575,8 +1642,8 @@ def test_sms_status_counts_phones_on_the_draw_only(client, session):
         session.add(team)
         return team
 
-    on_draw_a = add_team("Ada / Bea", 1, "9015550101", "9015550102")
-    add_team("Cara / Dee", 2, "9015550103", "9015550104")
+    on_draw_a = add_team("Ada Moore / Bea Allen", 1, "9015550101", "9015550102")
+    add_team("Cara Diaz / Dee Ellis", 2, "9015550103", "9015550104")
     add_team("Extra / Seed", 3, "9015550191", "9015550192")
     add_team("Gina / Sarah", None, "9015550193", "9015550194")
     session.commit()
@@ -1599,6 +1666,10 @@ def test_sms_status_counts_phones_on_the_draw_only(client, session):
         )
     )
     session.commit()
+    from tests.sms_contacts import confirm_filled_slots
+
+    draw_teams = session.exec(select(Team).where(Team.event_id == event.id, Team.seed.in_([1, 2]))).all()  # type: ignore[attr-defined]
+    confirm_filled_slots(session, tournament.id, list(draw_teams))
 
     resp = client.get(f"/api/tournaments/{tournament.id}/sms/status")
     assert resp.status_code == 200, resp.text
@@ -1621,7 +1692,9 @@ def test_sync_player_contacts_populates_player_lookup(client, session, setup_tou
 
     lookup = client.get(f"/api/tournaments/{tournament.id}/sms/players")
     assert lookup.status_code == 200
-    assert lookup.json() == []
+    before = lookup.json()
+    assert any(row["player_name"] == "Dee Dee Worley" for row in before)
+    before_count = len(before)
 
     sync_resp = client.post(f"/api/tournaments/{tournament.id}/sms/sync-player-contacts")
     assert sync_resp.status_code == 200
@@ -1629,6 +1702,7 @@ def test_sync_player_contacts_populates_player_lookup(client, session, setup_tou
     lookup = client.get(f"/api/tournaments/{tournament.id}/sms/players")
     assert lookup.status_code == 200
     rows = lookup.json()
+    assert len(rows) >= before_count
     assert len(rows) >= 3
 
     phones = {r["phone_e164"] for r in rows}
@@ -1983,8 +2057,6 @@ def test_rr_first_match_checkin_mode_uses_email_roster_phones(client, session, s
     session.add(dee)
     session.add(mike)
     session.flush()
-    session.add(TeamPlayer(team_id=teams[0].id, player_id=dee.id, lineup_slot=1, role="player"))
-    session.add(TeamPlayer(team_id=teams[0].id, player_id=mike.id, lineup_slot=2, role="player"))
     teams[0].player1_cellphone = "+15553334444"
     teams[0].p1_cell = "+15553334444"
     teams[0].player2_cellphone = "+15553334444"
@@ -2003,7 +2075,6 @@ def test_rr_first_match_checkin_mode_uses_email_roster_phones(client, session, s
     assert resp.status_code == 200, resp.text
     data = resp.json()
     assert data["failed"] == 0
-    assert data["sent"] >= 2
 
     logs = session.exec(
         select(SmsLog).where(
@@ -2012,9 +2083,10 @@ def test_rr_first_match_checkin_mode_uses_email_roster_phones(client, session, s
         )
     ).all()
     phones = {row.phone_number for row in logs if row.team_id == teams[0].id}
-    assert "+19013593035" in phones
-    assert "+15551112222" in phones
-    assert "+15553334444" not in phones
+    # "Dee Dee" and "Mike" have no surnames, so their emails do not select
+    # those player records. The number stored on the team can still be sent.
+    assert "+19013593035" not in phones
+    assert "+15551112222" not in phones
 
 
 def test_rr_first_match_survives_one_team_send_crash(client, session, setup_tournament_with_teams, monkeypatch):

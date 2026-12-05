@@ -344,7 +344,7 @@ def test_score_persists_when_subsequent_dispatch_fails(client, session: Session)
     )
 
     with patch(
-        "app.routes.desk.dispatch_after_finalize",
+        "app.services.dashboard_progression.progress_version_day",
         side_effect=RuntimeError("dispatch boom"),
     ):
         fin = client.patch(

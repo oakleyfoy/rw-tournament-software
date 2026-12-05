@@ -187,6 +187,20 @@ def test_checkin_text_uses_the_team_cell_when_the_player_profile_has_none(client
             return {"sid": "SM_TEAM_CELL", "status": "queued", "error": None}
 
     monkeypatch.setattr("app.routes.sms.get_twilio_service", lambda: _FakeTwilio())
+    withheld = client.post(
+        f"/api/tournaments/{tournament.id}/sms/player/{alex.id}",
+        json={"message": "Court 4 is ready", "team_id": alex_team.id},
+    )
+    assert withheld.status_code == 200, withheld.text
+    assert withheld.json()["results"][0]["status"] == "needs_review"
+    assert withheld.json()["needs_review"]
+    assert session.exec(select(SmsLog).where(SmsLog.player_id == alex.id)).first() is None
+
+    confirmed = client.post(
+        f"/api/tournaments/{tournament.id}/sms/contacts/confirm",
+        json={"team_id": alex_team.id, "slot": 1, "phone": "(760) 555-0101"},
+    )
+    assert confirmed.status_code == 200, confirmed.text
     sent = client.post(
         f"/api/tournaments/{tournament.id}/sms/player/{alex.id}",
         json={"message": "Court 4 is ready", "team_id": alex_team.id},

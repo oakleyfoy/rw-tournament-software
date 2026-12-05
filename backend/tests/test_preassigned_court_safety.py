@@ -530,7 +530,10 @@ def test_dispatch_db_failure_after_score_keeps_final(client, session: Session):
         json={"version_id": v.id, "day_date": day.isoformat(), "slot_key": slot_key_for_slot(s)},
     )
     winner = m.team_a_id
-    with patch("app.routes.desk.dispatch_after_finalize", side_effect=RuntimeError("db boom")):
+    with patch(
+        "app.services.dashboard_progression.progress_version_day",
+        side_effect=RuntimeError("db boom"),
+    ):
         fin = client.patch(
             f"/api/desk/tournaments/{t.id}/matches/{m.id}/finalize",
             json={"version_id": v.id, "winner_team_id": winner, "score": "8-2", "send_automation_texts": False},

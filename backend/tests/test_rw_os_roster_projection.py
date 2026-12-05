@@ -2264,8 +2264,14 @@ def test_unchanged_download_still_replaces_tbd_partner(session: Session):
             return previous
 
     result = refresh_import(session, imported, client=_SameDownload(), apply=False)
+    assert result["applied"] is False
+    session.expire_all()
+    untouched = session.get(Team, live_id)
+    assert untouched.source_team_key == "9520/TBD"
+    assert untouched.display_name == "Sanjay / TBD"
+
+    result = refresh_import(session, session.get(TournamentImport, imported.id), client=_SameDownload(), apply=True)
     assert result["applied"] is True
-    assert result["diff"]["changed"] is False
     assert result["rosterSummary"]["synchronized"] is True
     assert result["rosterSummary"]["missingPlayers"] == []
     assert result["rosterSummary"]["actualTournamentPlayers"] == 2
@@ -2381,3 +2387,190 @@ def test_towel_roster_adds_colorless_players_once_across_divisions(session: Sess
         select(TemporaryPlayerLookup).where(TemporaryPlayerLookup.source_rw_id == "10622")
     ).one()
     assert stored.towel_color == "" or stored.towel_color is None or stored.towel_color == "Unassigned"
+
+
+def test_shared_first_name_replacement_does_not_inherit_personal_records(client: TestClient, session: Session):
+    """Heather Evetts is replaced by Heather Carson. Heather Borreca is a different player."""
+    from app.models.player import Player
+    from app.models.player_note import PlayerNote
+    from app.models.match_player_checkin import MatchPlayerCheckIn
+    from app.models.team_photo import TeamOfficialPhoto
+    from app.models.team_player import TeamPlayer
+
+    borreca = _player("10623", "Heather Borreca", 4.0, cellphone="5551062300", email="borreca@example.com", towel="Black")
+    jill = _player("10624", "Jill Kuzia", 4.0, cellphone="5551062400", email="jill@example.com", towel="Lime")
+    evetts = _player("10625", "Heather Evetts", 4.0, cellphone="5551062500", email="evetts@example.com", towel="Orange")
+    amy = _player("10626", "Amy Moore", 4.0, cellphone="5551062600", email="amy@example.com", towel="Yellow")
+    carson = _player("10999", "Heather Carson", 4.0, cellphone="5551099900", email="carson@example.com", towel="Navy")
+    original = [
+        _snapshot_team("10623/10624", borreca, jill, display="Heather / Jill", full="Heather Borreca / Jill Kuzia"),
+        _snapshot_team("10625/10626", evetts, amy, display="Heather / Amy", full="Heather Evetts / Amy Moore"),
+        *_womens_field(2, start_id=3000),
+    ]
+    imported = _import_payload(session, 3610, original)
+    _approve(client, imported.id, {"womens": "4"})
+    session.expire_all()
+    tournament_id = imported.tournament_id
+    teams = _teams_by_key(session, tournament_id)
+    evetts_team = teams["10625/10626"]
+    borreca_team = teams["10623/10624"]
+    evetts_player = session.exec(select(Player).where(Player.tournament_id == tournament_id, Player.full_name == "Heather Evetts")).one()
+    borreca_player = session.exec(select(Player).where(Player.tournament_id == tournament_id, Player.full_name == "Heather Borreca")).one()
+    session.add(PlayerNote(tournament_id=tournament_id, player_id=evetts_player.id, body="Evetts note"))
+    session.add(PlayerNote(tournament_id=tournament_id, player_id=borreca_player.id, body="Borreca note"))
+    session.add(
+        TeamOfficialPhoto(
+            team_id=evetts_team.id,
+            tournament_id=tournament_id,
+            storage_key=f"team-photos/{tournament_id}/{evetts_team.id}/original1.jpg",
+        )
+    )
+    version = ScheduleVersion(tournament_id=tournament_id, version_number=1, status="final")
+    session.add(version)
+    session.flush()
+    opening = Match(
+        tournament_id=tournament_id,
+        event_id=evetts_team.event_id,
+        schedule_version_id=version.id,
+        match_code="REP_R1",
+        match_type="WF",
+        round_number=1,
+        round_index=1,
+        sequence_in_round=1,
+        duration_minutes=60,
+        placeholder_side_a="Seed 1",
+        placeholder_side_b="Seed 2",
+        runtime_status="FINAL",
+        score_json={"games": [6, 2]},
+        team_a_id=evetts_team.id,
+        team_b_id=borreca_team.id,
+    )
+    session.add(opening)
+    session.flush()
+    slot = ScheduleSlot(
+        tournament_id=tournament_id,
+        schedule_version_id=version.id,
+        day_date=date(2026, 12, 4),
+        start_time=time(9, 0),
+        end_time=time(10, 0),
+        court_number=1,
+        court_label="1",
+        block_minutes=60,
+    )
+    session.add(slot)
+    session.flush()
+    session.add(MatchAssignment(schedule_version_id=version.id, match_id=opening.id, slot_id=slot.id))
+    session.add(
+        MatchPlayerCheckIn(
+            tournament_id=tournament_id,
+            schedule_version_id=version.id,
+            match_id=opening.id,
+            team_id=evetts_team.id,
+            player_id=evetts_player.id,
+            side="A",
+            checked_in=True,
+            checked_in_at=datetime(2026, 12, 4, 15, 0),
+        )
+    )
+    session.add(
+        MatchPlayerCheckIn(
+            tournament_id=tournament_id,
+            schedule_version_id=version.id,
+            match_id=opening.id,
+            team_id=borreca_team.id,
+            player_id=borreca_player.id,
+            side="B",
+            checked_in=True,
+            checked_in_at=datetime(2026, 12, 4, 15, 5),
+        )
+    )
+    session.commit()
+    evetts_phone = evetts_player.phone_e164
+    player_count = len(session.exec(select(Player).where(Player.tournament_id == tournament_id)).all())
+
+    replaced = [
+        _snapshot_team("10623/10624", borreca, jill, display="Heather / Jill", full="Heather Borreca / Jill Kuzia"),
+        _snapshot_team("10999/10626", carson, amy, display="Heather / Amy", full="Heather Carson / Amy Moore"),
+        *_womens_field(2, start_id=3000),
+    ]
+    persisted = persist_snapshot(
+        session,
+        _payload(3610, replaced, version="carson"),
+        existing=session.get(TournamentImport, imported.id),
+    )
+    projection = getattr(persisted, "_last_roster_projection", None) or {}
+    codes = {item["code"] for item in projection.get("warnings", [])}
+    assert "official_photo_needs_replacement" in codes
+    assert "replacement_on_completed_match" in codes
+
+    session.expire_all()
+    after = _teams_by_key(session, tournament_id)
+    assert after["10999/10626"].id == evetts_team.id
+    assert after["10623/10624"].id == borreca_team.id
+    finished = session.get(Match, opening.id)
+    assert finished.runtime_status == "FINAL"
+    assert finished.score_json == {"games": [6, 2]}
+    assert finished.team_a_id == evetts_team.id
+
+    still_evetts = session.get(Player, evetts_player.id)
+    assert still_evetts.full_name == "Heather Evetts"
+    assert still_evetts.phone_e164 == evetts_phone
+    assert session.exec(select(PlayerNote).where(PlayerNote.player_id == evetts_player.id)).one().body == "Evetts note"
+    old_checkin = session.exec(
+        select(MatchPlayerCheckIn).where(MatchPlayerCheckIn.player_id == evetts_player.id)
+    ).one()
+    assert old_checkin.checked_in is True
+
+    carson_player = session.exec(select(Player).where(Player.tournament_id == tournament_id, Player.full_name == "Heather Carson")).one()
+    assert carson_player.id != evetts_player.id
+    assert carson_player.phone_e164 != evetts_phone
+    assert "10999" in (carson_player.phone_e164 or "") or (carson_player.phone_e164 or "").endswith("1099900")
+    assert session.exec(select(PlayerNote).where(PlayerNote.player_id == carson_player.id)).first() is None
+    assert session.exec(select(MatchPlayerCheckIn).where(MatchPlayerCheckIn.player_id == carson_player.id)).first() is None
+    carson_link = session.exec(
+        select(TeamPlayer).where(TeamPlayer.team_id == evetts_team.id, TeamPlayer.player_id == carson_player.id)
+    ).one()
+    assert carson_link.lineup_slot == 1
+    assert session.exec(
+        select(TeamPlayer).where(TeamPlayer.team_id == evetts_team.id, TeamPlayer.player_id == evetts_player.id)
+    ).first() is None
+
+    from app.services.towel_roster import reconcile_towel_roster
+
+    roster = reconcile_towel_roster(session, tournament_id)
+    session.commit()
+    by_rw = {row.source_rw_id: row for row in roster.active_rows}
+    assert by_rw["10623"].towel_color == "Black"
+    assert by_rw["10999"].towel_color != "Orange"
+    assert (by_rw["10999"].report_url or "") == ""
+    assert "10625" not in by_rw
+
+    again = persist_snapshot(
+        session,
+        _payload(3610, replaced, version="carson-again"),
+        existing=session.get(TournamentImport, imported.id),
+    )
+    session.expire_all()
+    assert len(session.exec(select(Player).where(Player.full_name == "Heather Carson")).all()) == 1
+    assert len(session.exec(select(Player).where(Player.tournament_id == tournament_id)).all()) == player_count + 1
+    assert getattr(again, "_last_roster_projection", {}).get("created", {}).get("teams", 0) == 0
+
+    slot.start_time = time(11, 0)
+    session.add(slot)
+    session.commit()
+    from app.services.towel_inventory import load_towel_inventory
+
+    inventory = load_towel_inventory(session, tournament_id, version_id=version.id)
+    borreca_towel = next(row for row in inventory["players"] if row["name"] == "Heather Borreca")
+    snapshot = client.get(f"/api/desk/tournaments/{tournament_id}/snapshot?version_id={version.id}")
+    assert snapshot.status_code == 200, snapshot.text
+    match = next(row for row in snapshot.json()["arrival_matches"] if row["match_id"] == opening.id)
+    side_a = {player["player_id"]: player for player in match["side_a"]["players"]}
+    side_b = {player["player_id"]: player for player in match["side_b"]["players"]}
+    assert carson_player.id in side_a
+    assert side_a[carson_player.id]["checked_in"] is False
+    assert side_a[carson_player.id]["towel_color"] != "Orange"
+    assert evetts_player.id not in side_a
+    assert side_b[borreca_player.id]["checked_in"] is True
+    assert side_b[borreca_player.id]["towel_color"] == borreca_towel["towelColor"]
+    assert match["sort_time"] == "11:00"

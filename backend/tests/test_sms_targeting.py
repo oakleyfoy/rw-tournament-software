@@ -58,9 +58,9 @@ def setup_targeting_data(session: Session):
 
     mixed_team = Team(
         event_id=mixed_event.id,
-        name="Mixed Team",
+        name="Target Player / Partner Person",
         seed=1,
-        p1_cell="9013593035",
+        p1_cell="5550000099",
     )
     womens_team = Team(
         event_id=womens_event.id,

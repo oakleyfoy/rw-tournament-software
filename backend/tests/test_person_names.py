@@ -45,10 +45,11 @@ def test_stale_display_name_does_not_replace_the_current_players():
 
 
 def test_double_name_does_not_match_a_different_person():
-    assert roster_names_match("Dee Dee", "Dee Dee Worley")
+    assert not roster_names_match("Dee Dee", "Dee Dee Worley")
     assert not roster_names_match("Dee", "Dee Dee Worley")
     assert not roster_names_match("Dee Dee Worley", "Dee Worley")
-    assert roster_names_match("Mary Ann", "Mary Ann Smith")
+    assert not roster_names_match("Mary Ann", "Mary Ann Smith")
+    assert roster_names_match("Mary Ann Smith", "Mary Ann Smith")
     assert not roster_names_match("Mary Ann Smith", "Mary Smith")
     assert not player_names_match("Lisa", "Lisa Jones")
     assert not player_names_match("Heather Herman", "Heather Huling")

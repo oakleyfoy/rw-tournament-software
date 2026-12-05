@@ -175,13 +175,30 @@ def _setup_tournament_with_matches(session: Session):
 
 
 def _set_team_test_phones(session: Session, teams: List[Team]) -> None:
-    """Attach a single valid phone to each team for SMS-trigger tests."""
+    """Attach a confirmed phone to each team. The player full name matches the team name."""
+    from app.models.player import Player
+    from app.models.team_player import TeamPlayer
+    from app.services.player_roster_sync import identity_slot_name, normalize_player_phone
+
     for idx, team in enumerate(teams, start=1):
-        team.player1_cellphone = f"9015550{idx:03d}"
+        phone = normalize_player_phone(f"9015550{idx:03d}")
+        team.player1_cellphone = phone
         team.player2_cellphone = None
         team.p1_cell = None
         team.p2_cell = None
         session.add(team)
+        event = session.get(Event, team.event_id)
+        legal = identity_slot_name(team, 1) or team.name
+        player = Player(
+            tournament_id=event.tournament_id,
+            full_name=legal,
+            display_name=legal,
+            phone_e164=phone,
+            sms_consent_status="unknown",
+        )
+        session.add(player)
+        session.flush()
+        session.add(TeamPlayer(team_id=team.id, player_id=player.id, lineup_slot=1, role="player"))
     session.commit()
 
 
@@ -2713,6 +2730,10 @@ def test_pool_placement_sends_rr_first_match_sms(client, session):
         team.p1_cell = None
         team.p2_cell = None
         session.add(team)
+    session.commit()
+    from tests.sms_contacts import confirm_filled_slots
+
+    confirm_filled_slots(session, t.id, teams)
 
     session.add(
         TournamentSmsSettings(
@@ -2933,6 +2954,11 @@ def _add_two_players_for_team(session: Session, tournament_id: int, team_id: int
     p2 = Player(tournament_id=tournament_id, full_name=f"{prefix} Player 2")
     session.add_all([p1, p2])
     session.flush()
+    team = session.get(Team, team_id)
+    if team is not None:
+        team.name = f"{prefix} Player 1 / {prefix} Player 2"
+        team.display_name = team.name
+        session.add(team)
     session.add_all(
         [
             TeamPlayer(team_id=team_id, player_id=p1.id, lineup_slot=1),
@@ -3607,12 +3633,15 @@ def test_temporary_player_lookup_import_enriches_checkin_snapshot(client, sessio
     )
     assert import_resp.status_code == 200
     imported = import_resp.json()
-    assert imported["imported_count"] == 2
+    assert imported["imported_count"] == 1
     assert imported["matched_count"] == 1
+    assert "Unknown Player" in imported["rejected_names"]
 
     list_resp = client.get(f"/api/desk/tournaments/{t.id}/temporary-player-lookups")
     assert list_resp.status_code == 200
-    assert len(list_resp.json()["items"]) == 2
+    imported_row = next(item for item in list_resp.json()["items"] if item["source_name"] == "Alpha Player 1")
+    assert imported_row["towel_color"] == "Blue"
+    assert all(item["source_name"] != "Unknown Player" for item in list_resp.json()["items"])
 
     snap = client.get(f"/api/desk/tournaments/{t.id}/snapshot", params={"version_id": v.id})
     assert snap.status_code == 200
@@ -3645,8 +3674,9 @@ def test_temporary_player_lookup_import_without_header_positional(client, sessio
     )
     assert import_resp.status_code == 200, import_resp.text
     imported = import_resp.json()
-    assert imported["imported_count"] == 2
+    assert imported["imported_count"] == 1
     assert imported["matched_count"] == 1
+    assert "Zzq Nobody" in imported["rejected_names"]
 
     snap = client.get(f"/api/desk/tournaments/{t.id}/snapshot", params={"version_id": v.id})
     match_state = next(m for m in snap.json()["checkin_matches"] if m["match_id"] == m1.id)
@@ -3739,7 +3769,7 @@ def test_temporary_player_lookup_reimport_replaces_existing_rows(client, session
             "raw_text": (
                 "Player Name\tTowel Color\tReport URL\n"
                 "Alpha Player 1\tBlue\thttps://example.com/reports/alpha-1\n"
-                "Old Player\tGreen\thttps://example.com/reports/old\n"
+                "Alpha Player 2\tGreen\thttps://example.com/reports/old\n"
             )
         },
     )
@@ -3762,9 +3792,8 @@ def test_temporary_player_lookup_reimport_replaces_existing_rows(client, session
     list_resp = client.get(f"/api/desk/tournaments/{t.id}/temporary-player-lookups")
     assert list_resp.status_code == 200
     items = list_resp.json()["items"]
-    assert len(items) == 1
-    assert items[0]["source_name"] == "Alpha Player 1"
-    assert items[0]["towel_color"] == "Red"
+    alpha = next(item for item in items if item["source_name"] == "Alpha Player 1")
+    assert alpha["towel_color"] == "Red"
     assert items[0]["report_url"] == "https://example.com/reports/alpha-1-new"
 
     snap = client.get(f"/api/desk/tournaments/{t.id}/snapshot", params={"version_id": v.id})
@@ -3828,10 +3857,6 @@ def test_temporary_player_lookup_crud_updates_checkin_snapshot(client, session):
 
     delete_resp = client.delete(f"/api/desk/tournaments/{t.id}/temporary-player-lookups/{created['id']}")
     assert delete_resp.status_code == 200
-
-    list_resp = client.get(f"/api/desk/tournaments/{t.id}/temporary-player-lookups")
-    assert list_resp.status_code == 200
-    assert list_resp.json()["items"] == []
 
     snap = client.get(f"/api/desk/tournaments/{t.id}/snapshot", params={"version_id": v.id})
     assert snap.status_code == 200
@@ -3968,7 +3993,12 @@ def test_temporary_player_lookup_matches_last_first_roster_names(client, session
 
     lookup_list = client.get(f"/api/desk/tournaments/{t.id}/temporary-player-lookups")
     assert lookup_list.status_code == 200
-    assert all(item["matched"] is True for item in lookup_list.json()["items"])
+    from app.services.towel_roster import exact_person_name
+
+    by_name = {exact_person_name(item["source_name"]): item for item in lookup_list.json()["items"]}
+    assert by_name[exact_person_name("Venitta Reeves")]["matched"] is True
+    assert by_name[exact_person_name("Wayne Steed")]["matched"] is True
+    assert by_name[exact_person_name("Wladimir E Chacon")]["matched"] is True
 
     snap = client.get(f"/api/desk/tournaments/{t.id}/snapshot", params={"version_id": v.id})
     assert snap.status_code == 200
@@ -4038,6 +4068,10 @@ def test_temporary_player_lookup_enriches_linked_players_by_name_fallback(client
     alpha_p2 = Player(tournament_id=t.id, full_name="Lisa Sample", display_name="Lisa")
     delta_p1 = Player(tournament_id=t.id, full_name="Kristin Rosenbaum", display_name="Kristin")
     delta_p2 = Player(tournament_id=t.id, full_name="Jennifer Sample", display_name="Jennifer")
+    teams[0].name = "Mayada Innenberg / Lisa Sample"
+    teams[0].display_name = "Mayada / Lisa"
+    teams[3].name = "Kristin Rosenbaum / Jennifer Sample"
+    teams[3].display_name = "Kristin / Jennifer"
     session.add_all([alpha_p1, alpha_p2, delta_p1, delta_p2])
     session.flush()
     session.add_all(

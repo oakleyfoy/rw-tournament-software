@@ -1271,10 +1271,9 @@ def test_duplicate_tournament_handles_duplicate_player_phones(client: TestClient
 
     cloned_players = session.exec(select(Player).where(Player.tournament_id == duplicated_id)).all()
     assert len(cloned_players) == 2
-    phones = [p.phone_e164 for p in cloned_players]
-    assert "+14024025437" in phones
-    # One duplicate contact must be nulled to satisfy unique phone constraint.
-    assert phones.count(None) == 1
+    by_name = {player.full_name: player.phone_e164 for player in cloned_players}
+    assert by_name["Player A"] == "+14024025437"
+    assert by_name["Player B"] == "+14024025437"
 
 
 def test_duplicate_tournament_handles_duplicate_sms_template_types(client: TestClient, session: Session):

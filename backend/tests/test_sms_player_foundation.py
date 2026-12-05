@@ -90,9 +90,10 @@ def test_player_phone_unique_per_tournament(session: Session, setup_tournament_t
     session.refresh(p1)
 
     session.add(p2)
-    with pytest.raises(IntegrityError):
-        session.commit()
-    session.rollback()
+    session.commit()
+    session.refresh(p2)
+    assert p1.id != p2.id
+    assert p1.phone_e164 == p2.phone_e164
 
 
 def test_team_player_join_unique(session: Session, setup_tournament_team):
