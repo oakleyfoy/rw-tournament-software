@@ -34,7 +34,7 @@ import {
   wordingPixelWidth,
   type WatermarkSettings,
 } from '../../lib/photoPrintSettings'
-import { buildWalgreensZip, loadHtmlImage, loadHtmlImageFromBlob, photoPrintSize, renderWalgreensPhoto, walgreensFileName, type WalgreensPhoto } from '../../lib/walgreensPackage'
+import { buildWalgreensZip, loadHtmlImage, photoPrintSize, renderWalgreensPhoto, walgreensFileName, type WalgreensPhoto } from '../../lib/walgreensPackage'
 import './photoPrint.css'
 
 type GalleryFilter = 'all' | 'edited' | 'review'
@@ -268,9 +268,14 @@ export default function PhotoPrintPage() {
       current && settings && photoKey(photo) === photoKey(current) ? { ...photo, settings } : photo
     ))
 
-  const loadPrintImage = async (photo: WalgreensPhoto & PhotoPrintPhoto) => {
-    const blob = await authorizedBlob(photoContentUrl(tid, photo))
-    return loadHtmlImageFromBlob(blob)
+  const loadPrintImage = async (photo: WalgreensPhoto) => {
+    const full = photo as PhotoPrintPhoto
+    const objectUrl = await authorizedBlob(photoContentUrl(tid, full))
+    try {
+      return await loadHtmlImage(objectUrl, false)
+    } finally {
+      URL.revokeObjectURL(objectUrl)
+    }
   }
 
   const packageFor = (keys: string[], acknowledge: boolean) => run(async () => {
