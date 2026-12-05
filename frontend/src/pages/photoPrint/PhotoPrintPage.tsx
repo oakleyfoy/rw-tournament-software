@@ -34,7 +34,7 @@ import {
   wordingPixelWidth,
   type WatermarkSettings,
 } from '../../lib/photoPrintSettings'
-import { buildWalgreensZip, loadHtmlImage, photoPrintSize, renderWalgreensPhoto, walgreensFileName } from '../../lib/walgreensPackage'
+import { buildWalgreensZip, loadHtmlImage, loadHtmlImageFromBlob, photoPrintSize, renderWalgreensPhoto, walgreensFileName, type WalgreensPhoto } from '../../lib/walgreensPackage'
 import './photoPrint.css'
 
 type GalleryFilter = 'all' | 'edited' | 'review'
@@ -268,6 +268,11 @@ export default function PhotoPrintPage() {
       current && settings && photoKey(photo) === photoKey(current) ? { ...photo, settings } : photo
     ))
 
+  const loadPrintImage = async (photo: WalgreensPhoto & PhotoPrintPhoto) => {
+    const blob = await authorizedBlob(photoContentUrl(tid, photo))
+    return loadHtmlImageFromBlob(blob)
+  }
+
   const packageFor = (keys: string[], acknowledge: boolean) => run(async () => {
     const chosen = photosForKeys(keys)
     if (!chosen.length) throw new Error('Select at least one photograph')
@@ -277,6 +282,7 @@ export default function PhotoPrintPage() {
       photos: chosen,
       customLogo,
       acknowledgeLowResolution: acknowledge,
+      loadImage: loadPrintImage,
       onProgress: (done, total) => setNotice(`Preparing photograph ${done} of ${total} on this computer.`),
     })
     saveBlob(result.blob, result.filename)
@@ -294,8 +300,7 @@ export default function PhotoPrintPage() {
 
   const downloadCurrent = () => run(async () => {
     if (!current || !settings) return
-    if (!current.file_url) throw new Error('Photograph could not be opened from storage. Open Watermark & Print again and retry.')
-    const image = await loadHtmlImage(current.file_url, true)
+    const image = await loadPrintImage(current)
     const size = photoPrintSize(image.naturalWidth || image.width, image.naturalHeight || image.height)
     if (size.lowResolution && !current.low_resolution_sizes.includes(printSize)) {
       throw new Error('This photograph is below 1200×1800. Use Generate Print Package to confirm enlarging it.')
@@ -318,6 +323,7 @@ export default function PhotoPrintPage() {
       photos: photosForKeys(ids),
       customLogo,
       acknowledgeLowResolution: low,
+      loadImage: loadPrintImage,
       onProgress: (done, total) => setNotice(`Preparing photograph ${done} of ${total} on this computer.`),
     })
     saveBlob(result.blob, result.filename)

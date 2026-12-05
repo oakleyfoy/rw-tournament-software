@@ -90,6 +90,16 @@ export function loadHtmlImage(url: string, crossOrigin: boolean): Promise<HTMLIm
   })
 }
 
+/** Decode bytes from the app API so canvas export is not blocked by storage CORS. */
+export async function loadHtmlImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
+  const url = URL.createObjectURL(blob)
+  try {
+    return await loadHtmlImage(url, false)
+  } finally {
+    URL.revokeObjectURL(url)
+  }
+}
+
 let brandLogo: Promise<HTMLImageElement> | null = null
 
 function loadBrandLogo(): Promise<HTMLImageElement> {
@@ -183,9 +193,11 @@ export async function buildWalgreensZip(input: {
   customLogo?: HTMLImageElement | null
   acknowledgeLowResolution: boolean
   onProgress?: (done: number, total: number) => void
+  /** Prefer this when presigned storage links load in the gallery but fail canvas export. */
+  loadImage?: (photo: WalgreensPhoto) => Promise<HTMLImageElement>
 }): Promise<{ blob: Blob; filename: string }> {
   if (!input.photos.length) throw new Error('Select at least one photograph')
-  if (input.photos.some((photo) => !photo.file_url)) {
+  if (!input.loadImage && input.photos.some((photo) => !photo.file_url)) {
     throw new Error('Photographs could not be opened from storage. Open Watermark & Print again and retry.')
   }
   if (typeof document !== 'undefined' && document.fonts?.ready) await document.fonts.ready
@@ -195,7 +207,9 @@ export async function buildWalgreensZip(input: {
   for (let index = 0; index < input.photos.length; index += 1) {
     const photo = input.photos[index]
     input.onProgress?.(index + 1, input.photos.length)
-    const image = await loadHtmlImage(photo.file_url || '', true)
+    const image = input.loadImage
+      ? await input.loadImage(photo)
+      : await loadHtmlImage(photo.file_url || '', true)
     const width = image.naturalWidth || image.width
     const height = image.naturalHeight || image.height
     if (!input.acknowledgeLowResolution && printNeedsUpscale(width, height)) {
